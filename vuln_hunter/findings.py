@@ -513,6 +513,1103 @@ def normalize(raw) -> Finding:
     return fn(raw)
 
 
+# ===========================================================================
+# S1 / D-11 phase 3.3 — v2 unified finding contract
+# ===========================================================================
+# DESIGN CONTRACT (authoritative; every field below is part of the schema)
+#
+# GRANULARITY — SINGLE EXECUTION RECORD MODEL (S1):
+#   A FindingRecord represents ONE observation produced by ONE adapter
+#   execution. It therefore carries exactly ONE ExecutionContext and ONE
+#   Coverage, and `occurrences` has length exactly 1. Because both fields
+#   describe that same single execution, they DO represent every Occurrence
+#   in the record. Cross-run / cross-tool aggregation is NOT modelled here:
+#   `granularity` is pinned to "SINGLE_EXECUTION", `correlation.status` stays
+#   "NONE", and no group id is issued. Aggregation belongs to S4 / later
+#   phases and MUST NOT be mixed into this record shape.
+#
+# IDENTITY:
+#   finding_id is STILL produced by _compute_finding_id() over the same
+#   five-tuple [tool, finding_type, target, location, rule_id]. S1 keeps the
+#   existing http-probe rule_id ("http-probe") and every other tool's rule
+#   id unchanged, so NO identity migration exists in S1: id_alias_applied is
+#   always False and legacy_finding_id is always None. If a future phase
+#   changes a rule_id, it MUST register an explicit old->new id map here and
+#   set both fields; silently claiming "identity unchanged" is forbidden.
+#
+# SECURITY FINDING vs EXECUTION DIAGNOSTIC:
+#   Only a genuinely observed tool record becomes an Observation / Occurrence
+#   / FindingRecord. HTTP 429, transport failures, timeouts and malformed
+#   tool output are EXECUTION DIAGNOSTICS: they are preserved as structured
+#   adapter meta, NEVER emitted into `findings`, NEVER given a finding_id.
+#
+# TWO-LAYER VERSIONING (emission dict):
+#   Top level = the v1 compatibility projection (schema_version = 1) with
+#   the 13 Finding base fields + an explicit, closed set of legacy aliases.
+#   The authoritative v2 record lives under the declared key "finding_record"
+#   (schema_version = 2). This lets the unmodified S2/S3 consumers
+#   (runner.py / report.py / p9.py / decision.py) keep working while the
+#   unified contract is really persisted through step_end into the Journal.
+#
+# READ PATHS (strict, fail-closed):
+#   read_finding_record(d)        -> emission dict (v2 payload) OR strict v1
+#   FindingRecord.from_dict(d)    -> strict v2 only
+#   Unknown schema_version / missing required key / wrong type / unknown bare
+#   key all raise FindingError. No silent downgrade, no invented defaults.
+# ===========================================================================
+
+SCHEMA_VERSION_V2 = 2
+CONTRACT_VERSION = "dvs-finding-contract-v1"
+EMISSION_PROFILE = "dvs-emission-v2"
+ID_ALGORITHM = "sha256-5tuple-v1"
+CORRELATION_ALGORITHM = "dvs-correlation-v1"
+OCCURRENCE_ID_ALGORITHM = "sha256-occurrence-v1"
+GRANULARITY = "SINGLE_EXECUTION"
+FINDING_RECORD_KEY = "finding_record"
+
+COVERAGE_LEVELS = ("COMPLETE", "PARTIAL", "INCOMPLETE", "UNKNOWN")
+COVERAGE_CATEGORIES = (
+    "TOOL_CANNOT_PROVE_COVERAGE",
+    "EXECUTION_FAILURE",
+    "PARTIAL_RESULT",
+    "RECORD_SKIPPED",
+    "SCOPE_INCOMPLETE",
+    "EVIDENCE_UNVERIFIABLE",
+    "INFORMATIONAL",
+)
+COVERAGE_IMPACTS = ("NONE", "DEGRADES", "INVALIDATES", "UNPROVABLE")
+REASON_SOURCES = ("adapter", "runner", "journal", "policy", "operator")
+SEVERITY_ORIGINS = ("tool_reported", "system_mapped", "system_default", "unknown")
+CONFIDENCE_LEVELS = ("UNKNOWN", "low", "medium", "high")
+CONFIDENCE_ORIGINS = ("tool_reported", "system_mapped", "system_default",
+                      "not_reported", "unknown")
+RULE_ID_ORIGINS = ("tool_native", "system_defined", "unknown")
+VERIFICATION_STATES = ("UNKNOWN", "PENDING", "VERIFIED", "REFUTED",
+                      "NOT_VERIFIABLE")
+CONCLUSION_STATES = ("UNKNOWN", "NO_CONCLUSION", "CANDIDATE", "CONFIRMED",
+                    "DISMISSED")
+CORRELATION_STATUSES = ("NONE", "CANDIDATE", "CONFIRMED", "REJECTED")
+EVIDENCE_REF_STATES = ("PENDING", "LINKED", "UNVERIFIABLE")
+EVIDENCE_KINDS = ("observation", "step_end", "attempt_end", "attempt_log",
+                  "external")
+BINDING_STATES = ("ADAPTER_PARTIAL", "RUNNER_BOUND", "UNKNOWN")
+STATUS_ORIGINS = ("adapter", "runner", "journal", "unknown")
+TARGET_CLASSES = ("url", "fs_path", "host", "other")
+EXTENSION_NAMESPACES = ("legacy", "tool", "runner", "correlation")
+
+# Closed set of legacy aliases allowed at the top level of an emission dict.
+# Every entry has a declared meaning; unknown bare keys are rejected.
+LEGACY_ALIAS_KEYS = (
+    "type",            # legacy raw record type tag (p9.py depends on it)
+    "name",            # legacy render alias consumed by report.py
+    "template",        # nuclei template id (p9.py / report.py)
+    "issue",           # bandit issue text (report.py)
+    "url",             # HTTPProbe request URL (report.py)
+    "status",          # HTTP PROTOCOL status code, NOT execution status
+    "server",          # HTTP Server header
+    "matched_at",      # nuclei match URL (report.py)
+    "host",            # nuclei host
+    "test_id",         # bandit test id
+    "filename",        # bandit / gitleaks file
+    "line",            # bandit line number
+    "synthetic",       # runner-wide lab marker (runner.py setdefault)
+    "step",            # step id injected by runner.findings()
+    "finding_record",  # authoritative v2 payload
+)
+CORRELATION_KEY_PREFIX = "cor_"
+OCCURRENCE_ID_PREFIX = "occ_"
+
+# Positive, fixed-vocabulary proof tokens. Without at least one, COMPLETE is
+# forbidden. These are tokens, never raw tool values.
+COVERAGE_PROOF_TOKENS = (
+    "exit_0",
+    "results_array_present",
+    "errors_field_present_and_empty",
+    "paths_object_present",
+    "paths_skipped_present_and_empty",
+    "all_records_harvested",
+    "no_unexplained_skips",
+    "report_is_json_object",
+    "report_is_json_array",
+)
+
+
+# ---- canonical encodings (deliberately distinct; never mix them) ----------
+def canonical_id(obj) -> bytes:
+    """Compact canonical JSON for identity digests. Byte-identical to the
+    encoding used by _compute_finding_id() (sort_keys, ensure_ascii=False,
+    separators=(",", ":"))."""
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False,
+                      separators=(",", ":")).encode("utf-8")
+
+
+def canonical_journal(obj) -> bytes:
+    """Canonical JSON for Journal-chain-correlated digests. Byte-identical
+    to journal._canonical() (sort_keys, ensure_ascii=False, DEFAULT
+    separators). Using canonical_id() here would silently break chain checks."""
+    return json.dumps(obj, sort_keys=True, ensure_ascii=False).encode("utf-8")
+
+
+def digest_id(obj) -> str:
+    return "sha256:" + hashlib.sha256(canonical_id(obj)).hexdigest()
+
+
+def digest_journal(obj) -> str:
+    return "sha256:" + hashlib.sha256(canonical_journal(obj)).hexdigest()
+
+
+# ---- strict field validation helpers --------------------------------------
+def _field(d: dict, key: str, types, where: str, *, allow_none=False,
+           enum=None, default=_MISSING):
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}: expected dict, got {type(d).__name__}")
+    if key not in d:
+        if default is _MISSING:
+            raise FindingError(f"{where}: missing required key {key!r}")
+        return default
+    v = d[key]
+    if v is None:
+        if allow_none:
+            return None
+        raise FindingError(f"{where}: {key!r} must not be null")
+    if isinstance(v, bool) and bool not in (types if isinstance(types, tuple) else (types,)):
+        raise FindingError(f"{where}: {key!r} has wrong type bool")
+    if not isinstance(v, types):
+        raise FindingError(
+            f"{where}: {key!r} expected {types}, got {type(v).__name__}")
+    if enum is not None and v not in enum:
+        raise FindingError(f"{where}: {key!r}={v!r} not in {tuple(enum)}")
+    return v
+
+
+def _json_safe(value, where: str):
+    """Only JSON scalars/containers may enter extensions; fail closed."""
+    if value is None or isinstance(value, (str, bool, int, float)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_json_safe(x, where) for x in value]
+    if isinstance(value, dict):
+        if not all(isinstance(k, str) for k in value):
+            raise FindingError(f"{where}: non-string key in extensions")
+        return {k: _json_safe(v, where) for k, v in value.items()}
+    raise FindingError(f"{where}: non-JSON value {type(value).__name__}")
+
+
+# ---- correlation normalisation (versioned, deterministic) ----------------
+def _normalise_correlation_value(value: str, target_class: str) -> str:
+    """dvs-correlation-v1 rules. Deterministic, no fuzzy matching.
+
+    url     : scheme+host lowercased, default port dropped, query keys sorted,
+              fragment dropped, trailing slash removed.
+    fs_path : backslashes -> '/', trailing slash removed (NO case folding:
+              case-sensitive filesystems must not be silently merged).
+    other   : whitespace collapsed, lowercased, trailing slash removed.
+    """
+    if not isinstance(value, str) or not value.strip():
+        raise FindingError("correlation: value must be a non-empty string")
+    s = value.strip()
+    if target_class == "url":
+        from urllib.parse import urlsplit, urlunsplit, parse_qsl, urlencode
+        p = urlsplit(s)
+        scheme = p.scheme.lower()
+        host = (p.hostname or "").lower()
+        port = p.port
+        if port and not ((scheme == "http" and port == 80)
+                        or (scheme == "https" and port == 443)):
+            host = f"{host}:{port}"
+        path = p.path.rstrip("/") or "/"
+        query = urlencode(sorted(parse_qsl(p.query, keep_blank_values=True)))
+        return urlunsplit((scheme, host, path, query, ""))
+    if target_class == "fs_path":
+        return s.replace("\\", "/").rstrip("/") or "/"
+    return " ".join(s.split()).lower().rstrip("/")
+
+
+def compute_correlation_key(target: str, location: str,
+                             target_class: str) -> str:
+    """Candidate-only key. Deliberately EXCLUDES tool and rule_id so two tools
+    observing the same asset can be proposed as candidates. It is NEVER a
+    merge decision and NEVER evidence that two findings are one vulnerability."""
+    if target_class not in TARGET_CLASSES:
+        raise FindingError(f"unknown target_class {target_class!r}")
+    payload = [CORRELATION_ALGORITHM, target_class,
+               _normalise_correlation_value(target, target_class),
+               _normalise_correlation_value(location, target_class)]
+    return CORRELATION_KEY_PREFIX + hashlib.sha256(
+        canonical_id(payload)).hexdigest()[:16]
+
+
+# ---- Coverage ---------------------------------------------------------------
+@dataclass(frozen=True)
+class CoverageReason:
+    reason_code: str
+    category: str
+    impact: str
+    source: str
+    detail: str
+    review_required: bool
+
+    def to_dict(self) -> dict:
+        return {"reason_code": self.reason_code, "category": self.category,
+                "impact": self.impact, "source": self.source,
+                "detail": self.detail,
+                "review_required": self.review_required}
+
+
+def coverage_reason(reason_code: str, category: str, impact: str,
+                    source: str, detail: str,
+                    review_required: bool = False) -> CoverageReason:
+    """Fail-closed constructor: the category/impact/source triple must be in
+    the declared enums, and `detail` is value-free (fixed string + counters)."""
+    if category not in COVERAGE_CATEGORIES:
+        raise FindingError(f"unknown coverage category {category!r}")
+    if impact not in COVERAGE_IMPACTS:
+        raise FindingError(f"unknown coverage impact {impact!r}")
+    if source not in REASON_SOURCES:
+        raise FindingError(f"unknown coverage reason source {source!r}")
+    if not isinstance(reason_code, str) or not reason_code.strip():
+        raise FindingError("reason_code must be a non-empty string")
+    if not isinstance(detail, str):
+        raise FindingError("coverage reason detail must be a string")
+    return CoverageReason(reason_code=reason_code, category=category,
+                          impact=impact, source=source, detail=detail,
+                          review_required=bool(review_required))
+
+
+_PENDING_COVERAGE = "TOOL_NO_COVERAGE_PROOF"
+
+
+def resolve_coverage(reasons, proof, execution_status: str) -> str:
+    """Single, authoritative precedence (worst first):
+    INCOMPLETE > UNKNOWN > PARTIAL > COMPLETE.
+
+    1. any INVALIDATES                       -> INCOMPLETE
+    2. any UNPROVABLE, or no positive proof  -> UNKNOWN
+    3. any DEGRADES                          -> PARTIAL
+    4. otherwise (proof present)             -> COMPLETE
+    Execution status is stored SEPARATELY in ExecutionContext; it is never
+    used to claim coverage. A non-COMPLETED execution that would otherwise
+    resolve to COMPLETE is conservatively pinned to UNKNOWN (fail-closed),
+    and that fact is visible via the execution status field.
+    """
+    reasons = list(reasons or [])
+    proof = list(proof or [])
+    for r in reasons:
+        if not isinstance(r, CoverageReason):
+            raise FindingError("resolve_coverage: reasons must be CoverageReason")
+    for t in proof:
+        if t not in COVERAGE_PROOF_TOKENS:
+            raise FindingError(f"unknown coverage proof token {t!r}")
+    if any(r.impact == "INVALIDATES" for r in reasons):
+        return "INCOMPLETE"
+    if not proof or any(r.impact == "UNPROVABLE" for r in reasons):
+        return "UNKNOWN"
+    if any(r.impact == "DEGRADES" for r in reasons):
+        return "PARTIAL"
+    if execution_status != "COMPLETED":
+        return "UNKNOWN"
+    return "COMPLETE"
+
+
+@dataclass(frozen=True)
+class Coverage:
+    level: str
+    reasons: tuple[CoverageReason, ...]
+    proof: tuple[str, ...]
+    scope_complete: bool | None = None
+    records_seen: int = 0
+    records_used: int = 0
+    records_skipped: int = 0
+    paths_skipped: int = 0
+    errors_seen: int = 0
+
+    def to_dict(self) -> dict:
+        return {
+            "level": self.level,
+            "reasons": [r.to_dict() for r in self.reasons],
+            "proof": list(self.proof),
+            "scope_complete": self.scope_complete,
+            "records_seen": self.records_seen,
+            "records_used": self.records_used,
+            "records_skipped": self.records_skipped,
+            "paths_skipped": self.paths_skipped,
+            "errors_seen": self.errors_seen,
+        }
+
+
+def build_coverage(reasons, proof, execution_status: str,
+                   **counts) -> Coverage:
+    for k, v in counts.items():
+        if k not in ("scope_complete", "records_seen", "records_used",
+                     "records_skipped", "paths_skipped", "errors_seen"):
+            raise FindingError(f"build_coverage: unknown count key {k!r}")
+        if k != "scope_complete" and (not isinstance(v, int) or isinstance(v, bool)):
+            raise FindingError(f"build_coverage: {k!r} must be int")
+    return Coverage(level=resolve_coverage(reasons, proof, execution_status),
+                    reasons=tuple(reasons), proof=tuple(proof), **counts)
+
+
+# ---- contexts / references -------------------------------------------------
+@dataclass(frozen=True)
+class SourceContext:
+    tool: str
+    adapter_id: str
+    raw_record_type: str
+    raw_record: dict
+    raw_record_digest: str
+    redaction_applied: bool
+    severity_origin: str
+    rule_id_raw: str | None = None
+    rule_version: str | None = None
+    adapter_version: str | None = None
+    confidence_origin: str = "not_reported"
+
+    def to_dict(self) -> dict:
+        return {"tool": self.tool, "adapter_id": self.adapter_id,
+                "raw_record_type": self.raw_record_type,
+                "raw_record": self.raw_record,
+                "raw_record_digest": self.raw_record_digest,
+                "redaction_applied": self.redaction_applied,
+                "severity_origin": self.severity_origin,
+                "confidence_origin": self.confidence_origin,
+                "rule_id_raw": self.rule_id_raw,
+                "rule_version": self.rule_version,
+                "adapter_version": self.adapter_version}
+
+
+@dataclass(frozen=True)
+class ExecutionContext:
+    adapter_id: str
+    status: str
+    status_origin: str
+    binding_state: str
+    target_kind: str
+    run_id: str | None = None
+    step_id: str | None = None
+    attempt: int | None = None
+    started_at: str | None = None
+    finished_at: str | None = None
+    log_ref: str | None = None
+    synthetic: bool = False
+
+    def to_dict(self) -> dict:
+        return {"run_id": self.run_id, "step_id": self.step_id,
+                "attempt": self.attempt, "adapter_id": self.adapter_id,
+                "status": self.status, "status_origin": self.status_origin,
+                "binding_state": self.binding_state,
+                "target_kind": self.target_kind,
+                "started_at": self.started_at, "finished_at": self.finished_at,
+                "log_ref": self.log_ref, "synthetic": self.synthetic}
+
+
+@dataclass(frozen=True)
+class EvidenceRef:
+    """S1: `state` is ALWAYS "PENDING". Two-phase Journal association
+    (step_end -> finding_index) belongs to S2; journal_seq/journal_h/index_*
+    and link_key stay null until then. `record_digest` is defined as the
+    sha256 of canonical_journal() over the ORIGINAL OBSERVATION record
+    (raw_record), NOT a Journal event hash. It is an integrity handle for the
+    preserved observation, never a claim that a Journal event exists."""
+    state: str = "PENDING"
+    record_digest: str | None = None
+    evidence_kind: str = "observation"
+    evidence_path: str | None = None
+    journal_seq: int | None = None
+    journal_h: str | None = None
+    index_seq: int | None = None
+    index_h: str | None = None
+    link_key: str | None = None
+    linked_at: str | None = None
+    failure_reason: str | None = None
+
+    def to_dict(self) -> dict:
+        return {"state": self.state, "record_digest": self.record_digest,
+                "evidence_kind": self.evidence_kind,
+                "evidence_path": self.evidence_path,
+                "journal_seq": self.journal_seq, "journal_h": self.journal_h,
+                "index_seq": self.index_seq, "index_h": self.index_h,
+                "link_key": self.link_key, "linked_at": self.linked_at,
+                "failure_reason": self.failure_reason}
+
+
+@dataclass(frozen=True)
+class Verification:
+    state: str = "UNKNOWN"
+    verifier: str | None = None
+    evidence_refs: tuple[str, ...] = ()
+    verified_at: str | None = None
+    note: str | None = None
+
+    def to_dict(self) -> dict:
+        return {"state": self.state, "verifier": self.verifier,
+                "evidence_refs": list(self.evidence_refs),
+                "verified_at": self.verified_at, "note": self.note}
+
+
+@dataclass(frozen=True)
+class Conclusion:
+    state: str = "UNKNOWN"
+    basis: str | None = None
+    decided_by: str | None = None
+    decided_at: str | None = None
+    severity_assessed: str | None = None
+
+    def to_dict(self) -> dict:
+        return {"state": self.state, "basis": self.basis,
+                "decided_by": self.decided_by, "decided_at": self.decided_at,
+                "severity_assessed": self.severity_assessed}
+
+
+@dataclass(frozen=True)
+class CorrelationRef:
+    correlation_key: str
+    algorithm: str = CORRELATION_ALGORITHM
+    status: str = "NONE"
+    candidate_group_id: str | None = None
+    confirmed_group_id: str | None = None
+    confidence: str = "UNKNOWN"
+
+    def __post_init__(self):
+        if self.status != "NONE" and self.status in ("CONFIRMED", "CANDIDATE") \
+                and not self.candidate_group_id and not self.confirmed_group_id:
+            raise FindingError("correlation: a group status requires a group id")
+        if self.status == "CONFIRMED" and not self.confirmed_group_id:
+            raise FindingError("correlation: CONFIRMED requires confirmed_group_id")
+
+    def to_dict(self) -> dict:
+        return {"correlation_key": self.correlation_key,
+                "algorithm": self.algorithm, "status": self.status,
+                "candidate_group_id": self.candidate_group_id,
+                "confirmed_group_id": self.confirmed_group_id,
+                "confidence": self.confidence}
+
+
+@dataclass(frozen=True)
+class Observation:
+    """Adapter-produced, tool-native observation. Contains NO run context."""
+    tool: str
+    adapter_id: str
+    raw_record_type: str
+    raw_record: dict
+    raw_severity: str | None
+    severity_origin: str
+    confidence_origin: str
+    rule_id_origin: str
+    target_class: str
+    observed_at: str | None = None
+    synthetic: bool = False
+    adapter_version: str | None = None
+
+    def to_dict(self) -> dict:
+        return {"tool": self.tool, "adapter_id": self.adapter_id,
+                "raw_record_type": self.raw_record_type,
+                "raw_record": self.raw_record,
+                "raw_severity": self.raw_severity,
+                "severity_origin": self.severity_origin,
+                "confidence_origin": self.confidence_origin,
+                "rule_id_origin": self.rule_id_origin,
+                "target_class": self.target_class,
+                "observed_at": self.observed_at,
+                "synthetic": self.synthetic,
+                "adapter_version": self.adapter_version}
+
+
+@dataclass(frozen=True)
+class Occurrence:
+    """One concrete appearance of a Finding identity inside ONE execution.
+    Coverage is deliberately NOT duplicated here: the record-level Coverage
+    describes this very execution and applies to this Occurrence."""
+    occurrence_id: str
+    ordinal: int
+    observed_at: str | None
+    source: SourceContext
+    raw_severity: str | None
+    severity_mapped: bool
+    evidence_ref: EvidenceRef
+    synthetic: bool = False
+
+    def to_dict(self) -> dict:
+        return {"occurrence_id": self.occurrence_id, "ordinal": self.ordinal,
+                "observed_at": self.observed_at,
+                "source": self.source.to_dict(),
+                "raw_severity": self.raw_severity,
+                "severity_mapped": self.severity_mapped,
+                "evidence_ref": self.evidence_ref.to_dict(),
+                "synthetic": self.synthetic}
+
+
+@dataclass(frozen=True)
+class FindingRecord:
+    """SINGLE-EXECUTION authoritative v2 record. See module-level contract."""
+    finding: dict                       # the 13 v1 base fields (stable identity)
+    occurrences: tuple[Occurrence, ...]  # length == 1 in S1
+    execution: ExecutionContext
+    coverage: Coverage
+    verification: Verification
+    conclusion: Conclusion
+    correlation: CorrelationRef
+    evidence_refs: tuple[EvidenceRef, ...]
+    review_required: bool
+    extensions: dict
+    schema_version: int = SCHEMA_VERSION_V2
+    record_type: str = "finding_record"
+    granularity: str = GRANULARITY
+    contract_version: str = CONTRACT_VERSION
+    id_algorithm: str = ID_ALGORITHM
+    id_alias_applied: bool = False
+    legacy_finding_id: str | None = None
+    severity_origin: str = "unknown"
+    confidence: str = "UNKNOWN"
+    confidence_origin: str = "not_reported"
+    rule_id_origin: str = "unknown"
+
+    def __post_init__(self):
+        if self.granularity != GRANULARITY:
+            raise FindingError(
+                f"S1 supports only {GRANULARITY} records; got {self.granularity!r}")
+        if len(self.occurrences) != 1:
+            raise FindingError(
+                "S1 single-execution record requires exactly 1 occurrence; "
+                "cross-run aggregation is not implemented")
+        if self.schema_version != SCHEMA_VERSION_V2:
+            raise FindingError(f"unsupported schema_version {self.schema_version!r}")
+
+    def to_dict(self) -> dict:
+        return {
+            "schema_version": self.schema_version,
+            "record_type": self.record_type,
+            "contract_version": self.contract_version,
+            "granularity": self.granularity,
+            "id_algorithm": self.id_algorithm,
+            "id_alias_applied": self.id_alias_applied,
+            "legacy_finding_id": self.legacy_finding_id,
+            "severity_origin": self.severity_origin,
+            "confidence": self.confidence,
+            "confidence_origin": self.confidence_origin,
+            "rule_id_origin": self.rule_id_origin,
+            "finding": dict(self.finding),
+            "occurrences": [o.to_dict() for o in self.occurrences],
+            "execution": self.execution.to_dict(),
+            "coverage": self.coverage.to_dict(),
+            "evidence_refs": [e.to_dict() for e in self.evidence_refs],
+            "verification": self.verification.to_dict(),
+            "conclusion": self.conclusion.to_dict(),
+            "correlation": self.correlation.to_dict(),
+            "review_required": self.review_required,
+            "extensions": self.extensions,
+        }
+
+    def to_emission_dict(self, legacy_aliases: dict | None = None) -> dict:
+        """v1 compatibility projection + authoritative v2 payload. Unknown
+        alias keys are rejected; every emitted top-level field is declared."""
+        out = dict(self.finding)
+        out["schema_version"] = 1  # top level IS the v1 compatibility view
+        for k, v in (legacy_aliases or {}).items():
+            if k not in LEGACY_ALIAS_KEYS:
+                raise FindingError(f"undeclared legacy alias {k!r}")
+            out[k] = v
+        out[FINDING_RECORD_KEY] = self.to_dict()
+        return out
+
+
+_FINDING_BASE_KEYS = (
+    "schema_version", "finding_id", "tool", "finding_type", "title",
+    "severity", "target", "location", "rule_id", "description",
+    "evidence", "evidence_redacted", "references",
+)
+
+
+def _parse_coverage_reason(d, where):
+    return coverage_reason(
+        reason_code=_field(d, "reason_code", str, where),
+        category=_field(d, "category", str, where, enum=COVERAGE_CATEGORIES),
+        impact=_field(d, "impact", str, where, enum=COVERAGE_IMPACTS),
+        source=_field(d, "source", str, where, enum=REASON_SOURCES),
+        detail=_field(d, "detail", str, where),
+        review_required=_field(d, "review_required", bool, where),
+    )
+
+
+def _parse_coverage(d, where):
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}.coverage: expected dict")
+    allowed = {"level", "reasons", "proof", "scope_complete", "records_seen",
+               "records_used", "records_skipped", "paths_skipped", "errors_seen"}
+    unknown = set(d) - allowed
+    if unknown:
+        raise FindingError(f"{where}.coverage: unknown key(s) {sorted(unknown)}")
+    rs = _field(d, "reasons", list, where + ".coverage")
+    pf = _field(d, "proof", list, where + ".coverage")
+    for t in pf:
+        if t not in COVERAGE_PROOF_TOKENS:
+            raise FindingError(f"{where}.coverage: unknown proof token {t!r}")
+    reasons = tuple(_parse_coverage_reason(x, where + ".reason")
+                    for x in rs)
+    return Coverage(
+        level=_field(d, "level", str, where + ".coverage", enum=COVERAGE_LEVELS),
+        reasons=reasons, proof=tuple(pf),
+        scope_complete=_field(d, "scope_complete", bool, where + ".coverage",
+                              allow_none=True, default=None),
+        records_seen=_field(d, "records_seen", int, where + ".coverage", default=0),
+        records_used=_field(d, "records_used", int, where + ".coverage", default=0),
+        records_skipped=_field(d, "records_skipped", int, where + ".coverage", default=0),
+        paths_skipped=_field(d, "paths_skipped", int, where + ".coverage", default=0),
+        errors_seen=_field(d, "errors_seen", int, where + ".coverage", default=0),
+    )
+
+
+def _parse_source(d, where):
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}.source: expected dict")
+    allowed = {"tool", "adapter_id", "raw_record_type", "raw_record",
+               "raw_record_digest", "redaction_applied", "severity_origin",
+               "confidence_origin", "rule_id_raw", "rule_version",
+               "adapter_version"}
+    unknown = set(d) - allowed
+    if unknown:
+        raise FindingError(f"{where}.source: unknown key(s) {sorted(unknown)}")
+    return SourceContext(
+        tool=_field(d, "tool", str, where + ".source"),
+        adapter_id=_field(d, "adapter_id", str, where + ".source"),
+        raw_record_type=_field(d, "raw_record_type", str, where + ".source"),
+        raw_record=_field(d, "raw_record", dict, where + ".source"),
+        raw_record_digest=_field(d, "raw_record_digest", str, where + ".source"),
+        redaction_applied=_field(d, "redaction_applied", bool, where + ".source"),
+        severity_origin=_field(d, "severity_origin", str, where + ".source",
+                              enum=SEVERITY_ORIGINS),
+        confidence_origin=_field(d, "confidence_origin", str, where + ".source",
+                                 enum=CONFIDENCE_ORIGINS, default="not_reported"),
+        rule_id_raw=_field(d, "rule_id_raw", str, where + ".source",
+                           allow_none=True, default=None),
+        rule_version=_field(d, "rule_version", str, where + ".source",
+                            allow_none=True, default=None),
+        adapter_version=_field(d, "adapter_version", str, where + ".source",
+                               allow_none=True, default=None),
+    )
+
+
+def _parse_execution(d, where):
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}.execution: expected dict")
+    allowed = {"run_id", "step_id", "attempt", "adapter_id", "status",
+               "status_origin", "binding_state", "target_kind", "started_at",
+               "finished_at", "log_ref", "synthetic"}
+    unknown = set(d) - allowed
+    if unknown:
+        raise FindingError(f"{where}.execution: unknown key(s) {sorted(unknown)}")
+    return ExecutionContext(
+        adapter_id=_field(d, "adapter_id", str, where + ".execution"),
+        status=_field(d, "status", str, where + ".execution"),
+        status_origin=_field(d, "status_origin", str, where + ".execution",
+                             enum=STATUS_ORIGINS),
+        binding_state=_field(d, "binding_state", str, where + ".execution",
+                             enum=BINDING_STATES),
+        target_kind=_field(d, "target_kind", str, where + ".execution"),
+        run_id=_field(d, "run_id", str, where + ".execution", allow_none=True, default=None),
+        step_id=_field(d, "step_id", str, where + ".execution", allow_none=True, default=None),
+        attempt=_field(d, "attempt", int, where + ".execution", allow_none=True, default=None),
+        started_at=_field(d, "started_at", str, where + ".execution", allow_none=True, default=None),
+        finished_at=_field(d, "finished_at", str, where + ".execution", allow_none=True, default=None),
+        log_ref=_field(d, "log_ref", str, where + ".execution", allow_none=True, default=None),
+        synthetic=_field(d, "synthetic", bool, where + ".execution", default=False),
+    )
+
+
+def _parse_evidence_ref(d, where):
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}: expected dict")
+    allowed = {"state", "record_digest", "evidence_kind", "evidence_path",
+              "journal_seq", "journal_h", "index_seq", "index_h", "link_key",
+              "linked_at", "failure_reason"}
+    unknown = set(d) - allowed
+    if unknown:
+        raise FindingError(f"{where}: unknown key(s) {sorted(unknown)}")
+    return EvidenceRef(
+        state=_field(d, "state", str, where, enum=EVIDENCE_REF_STATES),
+        record_digest=_field(d, "record_digest", str, where, allow_none=True, default=None),
+        evidence_kind=_field(d, "evidence_kind", str, where, enum=EVIDENCE_KINDS,
+                            default="observation"),
+        evidence_path=_field(d, "evidence_path", str, where, allow_none=True, default=None),
+        journal_seq=_field(d, "journal_seq", int, where, allow_none=True, default=None),
+        journal_h=_field(d, "journal_h", str, where, allow_none=True, default=None),
+        index_seq=_field(d, "index_seq", int, where, allow_none=True, default=None),
+        index_h=_field(d, "index_h", str, where, allow_none=True, default=None),
+        link_key=_field(d, "link_key", str, where, allow_none=True, default=None),
+        linked_at=_field(d, "linked_at", str, where, allow_none=True, default=None),
+        failure_reason=_field(d, "failure_reason", str, where, allow_none=True, default=None),
+    )
+
+
+def _parse_verification(d, where):
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}: expected dict")
+    return Verification(
+        state=_field(d, "state", str, where, enum=VERIFICATION_STATES, default="UNKNOWN"),
+        verifier=_field(d, "verifier", str, where, allow_none=True, default=None),
+        evidence_refs=tuple(_field(d, "evidence_refs", list, where, default=[])),
+        verified_at=_field(d, "verified_at", str, where, allow_none=True, default=None),
+        note=_field(d, "note", str, where, allow_none=True, default=None),
+    )
+
+
+def _parse_conclusion(d, where):
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}: expected dict")
+    return Conclusion(
+        state=_field(d, "state", str, where, enum=CONCLUSION_STATES, default="UNKNOWN"),
+        basis=_field(d, "basis", str, where, allow_none=True, default=None),
+        decided_by=_field(d, "decided_by", str, where, allow_none=True, default=None),
+        decided_at=_field(d, "decided_at", str, where, allow_none=True, default=None),
+        severity_assessed=_field(d, "severity_assessed", str, where,
+                                 allow_none=True, default=None),
+    )
+
+
+def _parse_correlation(d, where):
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}: expected dict")
+    return CorrelationRef(
+        correlation_key=_field(d, "correlation_key", str, where),
+        algorithm=_field(d, "algorithm", str, where, default=CORRELATION_ALGORITHM),
+        status=_field(d, "status", str, where, enum=CORRELATION_STATUSES, default="NONE"),
+        candidate_group_id=_field(d, "candidate_group_id", str, where,
+                                 allow_none=True, default=None),
+        confirmed_group_id=_field(d, "confirmed_group_id", str, where,
+                                  allow_none=True, default=None),
+        confidence=_field(d, "confidence", str, where,
+                          enum=CONFIDENCE_LEVELS, default="UNKNOWN"),
+    )
+
+
+def _parse_occurrence(d, where):
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}: expected dict")
+    allowed = {"occurrence_id", "ordinal", "observed_at", "source",
+              "raw_severity", "severity_mapped", "evidence_ref", "synthetic"}
+    unknown = set(d) - allowed
+    if unknown:
+        raise FindingError(f"{where}: unknown key(s) {sorted(unknown)}")
+    return Occurrence(
+        occurrence_id=_field(d, "occurrence_id", str, where),
+        ordinal=_field(d, "ordinal", int, where),
+        observed_at=_field(d, "observed_at", str, where, allow_none=True, default=None),
+        source=_parse_source(_field(d, "source", dict, where), where + ".source"),
+        raw_severity=_field(d, "raw_severity", str, where, allow_none=True, default=None),
+        severity_mapped=_field(d, "severity_mapped", bool, where, default=False),
+        evidence_ref=_parse_evidence_ref(_field(d, "evidence_ref", dict, where),
+                                         where + ".evidence_ref"),
+        synthetic=_field(d, "synthetic", bool, where, default=False),
+    )
+
+
+def _parse_extensions(d, where):
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}.extensions: expected dict")
+    for k in d:
+        if k not in EXTENSION_NAMESPACES:
+            raise FindingError(
+                f"{where}.extensions: undeclared namespace {k!r}; "
+                f"allowed: {EXTENSION_NAMESPACES}")
+    return {k: _json_safe(v, where + ".extensions") for k, v in d.items()}
+
+
+_RECORD_KEYS = {
+    "schema_version", "record_type", "contract_version", "granularity",
+    "id_algorithm", "id_alias_applied", "legacy_finding_id",
+    "severity_origin", "confidence", "confidence_origin", "rule_id_origin",
+    "finding", "occurrences", "execution", "coverage", "evidence_refs",
+    "verification", "conclusion", "correlation", "review_required",
+    "extensions",
+}
+
+
+def parse_finding_record(d, where: str = "FindingRecord") -> "FindingRecord":
+    """Strict v2 reader. Unknown bare keys, unknown versions, missing
+    required keys, wrong types and multi-occurrence records are ALL errors."""
+    if not isinstance(d, dict):
+        raise FindingError(f"{where}: expected dict, got {type(d).__name__}")
+    unknown = set(d) - _RECORD_KEYS
+    if unknown:
+        raise FindingError(f"{where}: unknown key(s) {sorted(unknown)}")
+    sv = _field(d, "schema_version", int, where)
+    if sv != SCHEMA_VERSION_V2:
+        raise FindingError(
+            f"{where}: unsupported schema_version {sv!r}; no silent downgrade")
+    finding = _field(d, "finding", dict, where)
+    if set(finding) != set(_FINDING_BASE_KEYS):
+        raise FindingError(
+            f"{where}.finding: v2 finding block must carry exactly the 13 "
+            f"v1 base fields, got {sorted(finding)}")
+    recomputed = _compute_finding_id(finding["tool"], finding["finding_type"],
+                                     finding["target"], finding["location"],
+                                     finding["rule_id"])
+    if finding["finding_id"] != recomputed and not d.get("id_alias_applied"):
+        raise FindingError(f"{where}.finding: finding_id does not recompute")
+    occs = _field(d, "occurrences", list, where)
+    if len(occs) != 1:
+        raise FindingError(f"{where}: S1 requires exactly 1 occurrence")
+    refs = _field(d, "evidence_refs", list, where)
+    return FindingRecord(
+        finding=finding,
+        occurrences=tuple(_parse_occurrence(o, where + ".occurrence") for o in occs),
+        execution=_parse_execution(_field(d, "execution", dict, where), where),
+        coverage=_parse_coverage(_field(d, "coverage", dict, where), where),
+        evidence_refs=tuple(_parse_evidence_ref(e, where + ".evidence_ref")
+                            for e in refs),
+        verification=_parse_verification(_field(d, "verification", dict, where), where),
+        conclusion=_parse_conclusion(_field(d, "conclusion", dict, where), where),
+        correlation=_parse_correlation(_field(d, "correlation", dict, where), where),
+        review_required=_field(d, "review_required", bool, where),
+        extensions=_parse_extensions(_field(d, "extensions", dict, where), where),
+        schema_version=sv,
+        record_type=_field(d, "record_type", str, where, default="finding_record"),
+        contract_version=_field(d, "contract_version", str, where,
+                                default=CONTRACT_VERSION),
+        granularity=_field(d, "granularity", str, where, default=GRANULARITY),
+        id_algorithm=_field(d, "id_algorithm", str, where, default=ID_ALGORITHM),
+        id_alias_applied=_field(d, "id_alias_applied", bool, where, default=False),
+        legacy_finding_id=_field(d, "legacy_finding_id", str, where,
+                                 allow_none=True, default=None),
+        severity_origin=_field(d, "severity_origin", str, where,
+                               enum=SEVERITY_ORIGINS, default="unknown"),
+        confidence=_field(d, "confidence", str, where,
+                          enum=CONFIDENCE_LEVELS, default="UNKNOWN"),
+        confidence_origin=_field(d, "confidence_origin", str, where,
+                                 enum=CONFIDENCE_ORIGINS, default="not_reported"),
+        rule_id_origin=_field(d, "rule_id_origin", str, where,
+                              enum=RULE_ID_ORIGINS, default="unknown"),
+    )
+
+
+def read_finding_record(d) -> "FindingRecord":
+    """Unified read entry: emission dict (v2 payload) OR strict v1 dict.
+
+    Strict v1 reading means: the 13 base keys must be present, finding_id
+    must recompute from the five-tuple, and any extra key must be a declared
+    legacy alias (moved into extensions["legacy"]). Unknown versions are
+    rejected. v1 records are NORMALISED into the single-execution v2 model
+    with UNKNOWN coverage / verification / conclusion and PENDING evidence.
+    """
+    if not isinstance(d, dict):
+        raise FindingError(f"read_finding_record: expected dict, got {type(d).__name__}")
+    if FINDING_RECORD_KEY in d:
+        # The top level is ONLY the v1 compatibility projection. An emission
+        # dict declaring any other version, or carrying an undeclared bare
+        # key, is rejected outright — never silently downgraded.
+        top_sv = d.get("schema_version", 1)
+        if top_sv != 1:
+            raise FindingError(
+                "read_finding_record: emission top level must be the v1 "
+                f"compatibility projection (schema_version=1), got {top_sv!r}")
+        bad_top = [k for k in d
+                   if k not in _FINDING_BASE_KEYS and k not in LEGACY_ALIAS_KEYS]
+        if bad_top:
+            raise FindingError(
+                f"read_finding_record: undeclared emission key(s) {sorted(bad_top)}")
+        payload = d[FINDING_RECORD_KEY]
+        if not isinstance(payload, dict):
+            raise FindingError("read_finding_record: finding_record must be a dict")
+        rec = parse_finding_record(payload)
+        # Cross-check EVERY v1 base field against the authoritative payload,
+        # not just finding_id: a forged projection must never be trusted.
+        for k in _FINDING_BASE_KEYS:
+            if d.get(k) != rec.finding.get(k):
+                raise FindingError(
+                    f"read_finding_record: emission {k!r} disagrees with v2 payload")
+        return rec
+    sv = d.get("schema_version", 1)
+    if sv != 1:
+        raise FindingError(
+            f"read_finding_record: unknown schema_version {sv!r}; "
+            "no silent downgrade")
+    missing = [k for k in _FINDING_BASE_KEYS if k not in d]
+    if missing:
+        raise FindingError(f"read_finding_record: v1 missing key(s) {missing}")
+    extra = {k: v for k, v in d.items() if k not in _FINDING_BASE_KEYS}
+    bad = [k for k in extra if k not in LEGACY_ALIAS_KEYS]
+    if bad:
+        raise FindingError(
+            f"read_finding_record: undeclared v1 key(s) {sorted(bad)}")
+    # Reuse the existing, unchanged v1 validator (rejects tampered ids).
+    v1 = Finding.from_dict({k: d[k] for k in _FINDING_BASE_KEYS})
+    base = v1.to_dict()
+    return _assemble_record(
+        base_finding=base,
+        raw_record=dict(extra) if extra else {
+            "type": base["finding_type"], "target": base["target"],
+            "location": base["location"], "rule_id": base["rule_id"]},
+        raw_record_type=str(extra.get("type") or base["finding_type"]),
+        raw_severity=None,
+        severity_origin="unknown",
+        confidence_origin="unknown",
+        rule_id_origin="unknown",
+        target_class="other",
+        adapter_id=base["tool"],
+        execution_status="UNKNOWN",
+        reasons=[coverage_reason(
+            "V1_MIGRATED_NO_COVERAGE_PROOF", "TOOL_CANNOT_PROVE_COVERAGE",
+            "UNPROVABLE", "runner", "v1 record carries no coverage proof", False)],
+        proof=[],
+        legacy_aliases=extra,
+        synthetic=bool(extra.get("synthetic", False)),
+        observed_at=None,
+    )
+
+
+# ---- production assembly (real callers: adapters.py / gitleaks.py) --------
+def _assemble_record(*, base_finding: dict, raw_record: dict,
+                      raw_record_type: str, raw_severity, severity_origin,
+                      confidence_origin, rule_id_origin, target_class,
+                      adapter_id, execution_status, reasons, proof,
+                      legacy_aliases, synthetic, observed_at,
+                      step=None, adapter_version=None, counts=None,
+                      redaction_applied=False) -> "FindingRecord":
+    tool = base_finding["tool"]
+    target = base_finding["target"]
+    location = base_finding["location"]
+    key = compute_correlation_key(target, location, target_class)
+    digest = digest_journal(raw_record)
+    step_id = None
+    target_kind = "net"
+    if isinstance(step, dict):
+        if "id" in step and isinstance(step["id"], str):
+            step_id = step["id"]
+        if step.get("target_kind") == "fs_path":
+            target_kind = "fs_path"
+    occ_id = OCCURRENCE_ID_PREFIX + hashlib.sha256(canonical_id([
+        OCCURRENCE_ID_ALGORITHM, base_finding["finding_id"], adapter_id,
+        step_id, digest])).hexdigest()[:16]
+    source = SourceContext(
+        tool=tool, adapter_id=adapter_id, raw_record_type=raw_record_type,
+        raw_record=dict(raw_record), raw_record_digest=digest,
+        redaction_applied=bool(redaction_applied),
+        severity_origin=severity_origin, confidence_origin=confidence_origin,
+        rule_id_raw=str(base_finding["rule_id"]),
+        rule_version=None, adapter_version=adapter_version,
+    )
+    ev = EvidenceRef(state="PENDING", record_digest=digest,
+                     evidence_kind="observation", evidence_path=None)
+    occ = Occurrence(occurrence_id=occ_id, ordinal=0, observed_at=observed_at,
+                     source=source, raw_severity=raw_severity,
+                     severity_mapped=severity_origin == "system_mapped",
+                     evidence_ref=ev, synthetic=bool(synthetic))
+    execution = ExecutionContext(
+        adapter_id=adapter_id, status=execution_status,
+        status_origin="adapter", binding_state="ADAPTER_PARTIAL",
+        target_kind=target_kind, run_id=None, step_id=step_id, attempt=None,
+        synthetic=bool(synthetic))
+    coverage = build_coverage(reasons, proof, execution_status,
+                             **(counts or {}))
+    verification = Verification()
+    conclusion = Conclusion()
+    correlation = CorrelationRef(correlation_key=key)
+    reasons_all = list(reasons)
+    review_required = (
+        execution_status != "COMPLETED"
+        or any(r.impact in ("INVALIDATES", "UNPROVABLE")
+               and r.category not in ("TOOL_CANNOT_PROVE_COVERAGE",
+                                      "INFORMATIONAL") for r in reasons_all)
+        or verification.state == "NOT_VERIFIABLE"
+        or ev.state == "UNVERIFIABLE"
+    )
+    extensions = {"legacy": _json_safe(dict(legacy_aliases), "legacy")}
+    return FindingRecord(
+        finding=dict(base_finding), occurrences=(occ,), execution=execution,
+        coverage=coverage, verification=verification, conclusion=conclusion,
+        correlation=correlation, evidence_refs=(ev,),
+        review_required=review_required, extensions=extensions,
+        severity_origin=severity_origin, confidence="UNKNOWN",
+        confidence_origin=confidence_origin, rule_id_origin=rule_id_origin,
+        id_alias_applied=False, legacy_finding_id=None,
+    )
+
+
+def build_finding_record(raw, *, adapter_id, raw_record_type,
+                         severity_origin, confidence_origin,
+                         rule_id_origin, target_class, execution_status,
+                         reasons, proof, legacy_aliases=None,
+                         step=None, adapter_version=None, counts=None,
+                         observed_at=None, synthetic=False,
+                         severity_override=None,
+                         evidence_override=None, extra_normalize=None):
+    """Adapter-facing production entry: raw tool observation -> Emission dict.
+
+    `raw` is the ORIGINAL tool record and is preserved verbatim (all fields)
+    inside SourceContext.raw_record plus the declared legacy aliases. The
+    v1 normalizer produces the stable Finding identity; finding_id is never
+    recomputed or replaced by S1.
+    """
+    if not isinstance(raw, dict):
+        raise FindingError("build_finding_record: raw must be a dict")
+    fn = extra_normalize or NORMALIZERS.get(raw.get("type"))
+    if fn is None:
+        raise FindingError(
+            f"build_finding_record: no normalizer for type {raw.get('type')!r}")
+    v1 = fn(raw)
+    base = v1.to_dict()
+    if severity_override is not None:
+        base["severity"] = severity_override
+    if evidence_override is not None:
+        base["evidence"] = evidence_override
+    aliases = dict(legacy_aliases or {})
+    aliases.setdefault("type", raw_record_type)
+    rec = _assemble_record(
+        base_finding=base, raw_record=raw, raw_record_type=raw_record_type,
+        raw_severity=(raw.get("severity") if isinstance(raw.get("severity"), str)
+                      else None),
+        severity_origin=severity_origin, confidence_origin=confidence_origin,
+        rule_id_origin=rule_id_origin, target_class=target_class,
+        adapter_id=adapter_id, execution_status=execution_status,
+        reasons=reasons, proof=proof, legacy_aliases=aliases,
+        synthetic=synthetic, observed_at=observed_at, step=step,
+        adapter_version=adapter_version, counts=counts,
+        redaction_applied=bool(base.get("evidence_redacted")),
+    )
+    return rec.to_emission_dict(aliases)
+
+
+def build_finding_record_from_finding(v1_finding, *, raw_record,
+                                     raw_record_type, adapter_id,
+                                     severity_origin, confidence_origin,
+                                     rule_id_origin, target_class,
+                                     execution_status, reasons, proof,
+                                     legacy_aliases=None, step=None,
+                                     adapter_version=None, counts=None,
+                                     observed_at=None, synthetic=False):
+    """Production entry for adapters that already build a v1 Finding
+    (gitleaks path). Keeps the whitelist-extraction security boundary: the
+    caller passes only whitelisted metadata as `raw_record`."""
+    if not isinstance(v1_finding, Finding):
+        raise FindingError("build_finding_record_from_finding expects Finding")
+    base = v1_finding.to_dict()
+    # Unlike the raw-normalizer path, v1 emission dicts (gitleaks / semgrep)
+    # historically carry NO `type` key. S1 must not invent one: `raw_record_type`
+    # is metadata for SourceContext only, never a new top-level legacy alias.
+    aliases = dict(legacy_aliases or {})
+    rec = _assemble_record(
+        base_finding=base, raw_record=raw_record,
+        raw_record_type=raw_record_type,
+        raw_severity=None, severity_origin=severity_origin,
+        confidence_origin=confidence_origin, rule_id_origin=rule_id_origin,
+        target_class=target_class, adapter_id=adapter_id,
+        execution_status=execution_status, reasons=reasons, proof=proof,
+        legacy_aliases=aliases, synthetic=synthetic, observed_at=observed_at,
+        step=step, adapter_version=adapter_version, counts=counts,
+        redaction_applied=bool(base.get("evidence_redacted")),
+    )
+    return rec.to_emission_dict(aliases)
+
+
+def execution_diagnostic(code: str, category: str, impact: str,
+                         detail: str, *, source: str = "adapter") -> dict:
+    """Structured EXECUTION DIAGNOSTIC. Never a Finding, never a finding_id,
+    never appended to AdapterResult.findings. Stored in AdapterResult.meta so
+    the existing Runner journals it via attempt_end.meta."""
+    return coverage_reason(code, category, impact, source, detail,
+                           review_required=(impact in ("INVALIDATES", "UNPROVABLE"))
+                           ).to_dict()
+
+
 __all__ = [
     "SCHEMA_VERSION",
     "ALLOWED_SEVERITY",
@@ -524,4 +1621,22 @@ __all__ = [
     "normalize_nuclei_finding",
     "normalize_bandit_finding",
     "register_normalizer",
+    # ---- S1 / v2 unified finding contract ----
+    "SCHEMA_VERSION_V2", "CONTRACT_VERSION", "EMISSION_PROFILE",
+    "ID_ALGORITHM", "CORRELATION_ALGORITHM", "GRANULARITY",
+    "FINDING_RECORD_KEY", "LEGACY_ALIAS_KEYS", "EXTENSION_NAMESPACES",
+    "COVERAGE_LEVELS", "COVERAGE_CATEGORIES", "COVERAGE_IMPACTS",
+    "REASON_SOURCES", "SEVERITY_ORIGINS", "CONFIDENCE_LEVELS",
+    "CONFIDENCE_ORIGINS", "RULE_ID_ORIGINS", "VERIFICATION_STATES",
+    "CONCLUSION_STATES", "CORRELATION_STATUSES", "EVIDENCE_REF_STATES",
+    "EVIDENCE_KINDS", "BINDING_STATES", "STATUS_ORIGINS", "TARGET_CLASSES",
+    "COVERAGE_PROOF_TOKENS",
+    "canonical_id", "canonical_journal", "digest_id", "digest_journal",
+    "compute_correlation_key", "resolve_coverage",
+    "CoverageReason", "coverage_reason", "Coverage", "build_coverage",
+    "SourceContext", "ExecutionContext", "EvidenceRef", "Verification",
+    "Conclusion", "CorrelationRef", "Observation", "Occurrence",
+    "FindingRecord", "parse_finding_record", "read_finding_record",
+    "build_finding_record", "build_finding_record_from_finding",
+    "execution_diagnostic",
 ]

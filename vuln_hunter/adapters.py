@@ -22,6 +22,20 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .policy import RunTicket
+# S1 / P0-2 (D-11 phase 3.3): the unified Finding contract is now a FIRST
+# CLASS production dependency, not an unused helper. This import is the
+# deliberate, audited replacement of the historical "adapters.py must not
+# import findings" freeze assertion (see tests/test_findings_integration.py).
+from .findings import (
+    FINDING_RECORD_KEY,
+    LEGACY_ALIAS_KEYS,
+    Finding,
+    FindingError,
+    build_finding_record,
+    build_finding_record_from_finding,
+    coverage_reason,
+    execution_diagnostic,
+)
 
 NUCLEI_FALLBACKS = [
     Path.home() / "Tools" / "nuclei" / "nuclei.exe",
@@ -88,6 +102,229 @@ class AdapterResult:
     no_retry: bool = False
     quarantine: bool = False
     meta: dict = field(default_factory=dict)
+
+
+# ===========================================================================
+# S1 / P0-2 — unified Finding contract binding (D-11 phase 3.3)
+# ---------------------------------------------------------------------------
+# ToolAdapter.execute() is the Runner's ONLY public execution entry, so this
+# is the single point where real tool observations become the authoritative
+# v2 FindingRecord. Direct _run() callers (unit tests / lab fakes) continue
+# to receive the ORIGINAL legacy dicts, unchanged.
+#
+# Invariants (the module contract in findings.py is authoritative):
+#   * Only adapters declared in _FINDING_PROFILES are bound. An undeclared
+#     adapter is NEVER guessed at, rewritten or silently upgraded.
+#   * Emitted top level = the 13 v1 base fields + every declared legacy alias
+#     actually present in the original observation + the authoritative v2
+#     payload under "finding_record". No original key is dropped.
+#   * finding_id still comes from the unchanged sha256 five-tuple algorithm;
+#     the v1 path additionally validates it via Finding.from_dict(). S1 has
+#     NO identity migration and keeps the existing "http-probe" rule id.
+#   * HTTP 429 / transport failures are EXECUTION DIAGNOSTICS in meta, never
+#     Findings; they cannot inflate the security-finding count.
+#   * Coverage must be PROVEN: no positive proof token -> UNKNOWN. A failed
+#     or partial execution can never be COMPLETE. Execution status is carried
+#     separately in ExecutionContext.
+# ===========================================================================
+
+_FINDING_PROFILES = {
+    "http_probe": {"mode": "raw", "target_class": "url",
+                   "severity_origin": "system_default",
+                   "confidence_origin": "not_reported",
+                   "rule_id_origin": "system_defined"},
+    "nuclei": {"mode": "raw", "target_class": "url",
+               "severity_origin": "system_mapped",
+               "confidence_origin": "not_reported",
+               "rule_id_origin": "tool_native"},
+    "bandit": {"mode": "raw", "target_class": "fs_path",
+               "severity_origin": "system_mapped",
+               "confidence_origin": "not_reported",
+               "rule_id_origin": "tool_native"},
+    "gitleaks": {"mode": "v1", "target_class": "fs_path",
+                 "severity_origin": "system_default",
+                 "confidence_origin": "not_reported",
+                 "rule_id_origin": "tool_native"},
+    "semgrep": {"mode": "v1", "target_class": "fs_path",
+                "severity_origin": "system_mapped",
+                "confidence_origin": "not_reported",
+                "rule_id_origin": "tool_native"},
+}
+
+
+def _count(value) -> int:
+    """Only plain ints may enter Coverage counters (fail-closed)."""
+    return value if isinstance(value, int) and not isinstance(value, bool) else 0
+
+
+def _coverage_for(res, adapter_id):
+    """(reasons, proof, counts) — value-free, deterministic, fail-closed.
+
+    A positive proof token is a FACT the tool actually reported, never an
+    inference from "the adapter returned COMPLETED". resolve_coverage() in
+    findings.py applies the single precedence INCOMPLETE > UNKNOWN > PARTIAL
+    > COMPLETE; here we only supply honest inputs.
+    """
+    meta = res.meta or {}
+    status = res.status
+    reasons, proof, counts = [], [], {}
+
+    if status != "COMPLETED":
+        reasons.append(coverage_reason(
+            "EXECUTION_NOT_COMPLETED", "EXECUTION_FAILURE", "INVALIDATES",
+            "adapter",
+            f"adapter status is {status}; observations are retained but "
+            "coverage cannot be claimed", True))
+
+    if adapter_id == "http_probe":
+        # One GET proves ONE response. It is not a completeness proof.
+        reasons.append(coverage_reason(
+            "SINGLE_REQUEST_NOT_COVERAGE_PROOF", "TOOL_CANNOT_PROVE_COVERAGE",
+            "UNPROVABLE", "adapter",
+            "one HTTP GET proves a service response, never complete coverage",
+            False))
+        reasons.append(coverage_reason(
+            "SERVICE_OBSERVATION_NOT_A_VULNERABILITY", "INFORMATIONAL", "NONE",
+            "adapter", "http_service is a service observation, not a "
+            "verified vulnerability; verification/conclusion stay UNKNOWN",
+            False))
+        counts.update(records_seen=len(res.findings),
+                      records_used=len(res.findings))
+
+    elif adapter_id == "nuclei":
+        if status == "COMPLETED" and meta.get("output_valid") is True:
+            proof.append("exit_0")
+        # nuclei JSONL exposes no skipped-template / skipped-path report, so
+        # even exit 0 cannot establish complete coverage.
+        reasons.append(coverage_reason(
+            "NUCLEI_NO_SKIP_VISIBILITY", "TOOL_CANNOT_PROVE_COVERAGE",
+            "UNPROVABLE", "adapter",
+            "nuclei JSONL does not report skipped templates or paths; "
+            "exit 0 is not proof of complete coverage", False))
+        counts.update(records_seen=len(res.findings),
+                      records_used=len(res.findings))
+
+    elif adapter_id == "bandit":
+        if status == "COMPLETED" and meta.get("results_array_valid") is True:
+            proof.extend(["results_array_present", "all_records_harvested"])
+            n_err = _count(meta.get("errors_seen"))
+            if meta.get("errors_array_valid") is True and n_err == 0:
+                proof.append("errors_field_present_and_empty")
+            elif n_err:
+                reasons.append(coverage_reason(
+                    "BANDIT_REPORTED_ERRORS", "PARTIAL_RESULT", "DEGRADES",
+                    "adapter", f"bandit report carries {n_err} error "
+                    "entr(y/ies); some inputs may be unscanned", True))
+            else:
+                reasons.append(coverage_reason(
+                    "BANDIT_ERRORS_FIELD_UNVERIFIABLE",
+                    "TOOL_CANNOT_PROVE_COVERAGE", "UNPROVABLE", "adapter",
+                    "bandit report has no verifiable errors array; "
+                    "completeness cannot be proven", False))
+        counts.update(records_seen=_count(meta.get("results_seen")),
+                      records_used=len(res.findings),
+                      errors_seen=_count(meta.get("errors_seen")))
+
+    elif adapter_id == "gitleaks":
+        skipped = _count(meta.get("records_skipped"))
+        if status == "COMPLETED":
+            proof.extend(["report_is_json_array", "all_records_harvested"])
+            if skipped:
+                reasons.append(coverage_reason(
+                    "GITLEAKS_RECORDS_SKIPPED", "RECORD_SKIPPED", "DEGRADES",
+                    "adapter", f"{skipped} report record(s) skipped as "
+                    "malformed; not a complete harvest", True))
+        counts.update(records_seen=_count(meta.get("records_seen")),
+                      records_used=len(res.findings),
+                      records_skipped=skipped)
+
+    elif adapter_id == "semgrep":
+        level = meta.get("completeness")
+        if level == "COMPLETE":
+            proof.extend([
+                "exit_0", "results_array_present",
+                "errors_field_present_and_empty", "paths_object_present",
+                "paths_skipped_present_and_empty", "all_records_harvested",
+                "no_unexplained_skips",
+            ])
+        elif level == "PARTIAL":
+            proof.extend(["exit_0", "results_array_present",
+                          "all_records_harvested"])
+            for i, _ in enumerate(meta.get("completeness_reasons") or []):
+                reasons.append(coverage_reason(
+                    f"SEMGREP_PARTIAL_{i + 1}", "PARTIAL_RESULT", "DEGRADES",
+                    "adapter", "semgrep declared PARTIAL; explanation "
+                    "recorded in adapter meta", True))
+        else:
+            reasons.append(coverage_reason(
+                "SEMGREP_COMPLETENESS_UNPROVEN", "TOOL_CANNOT_PROVE_COVERAGE",
+                "UNPROVABLE", "adapter",
+                "semgrep meta carries no positive completeness proof", True))
+        counts.update(records_seen=_count(meta.get("records_seen")),
+                      records_used=len(res.findings),
+                      records_skipped=_count(meta.get("records_skipped")),
+                      paths_skipped=_count(meta.get("paths_skipped")),
+                      errors_seen=_count(meta.get("errors_seen")))
+
+    return reasons, proof, counts
+
+
+def _is_production_adapter(adapter) -> bool:
+    """Only adapters DEFINED in a production module enter the contract.
+
+    Lab / test stand-ins frequently reuse a production id (e.g. a synthetic
+    `id = "nuclei"` fake registered via register_adapter()). They are NOT the
+    real tool: their observations are synthetic, may omit tool-native fields,
+    and must never be laundered into the authoritative evidence chain. The
+    declared profile AND the defining module must both match.
+    """
+    mod = type(adapter).__module__
+    return (mod == "vuln_hunter.adapters"
+            or mod.startswith("vuln_hunter.adapters_ext."))
+
+
+def _bind_finding_contract(res, adapter, step):
+    """Lift real tool observations into the v2 contract. Idempotent."""
+    adapter_id = getattr(adapter, "id", None)
+    profile = _FINDING_PROFILES.get(adapter_id)
+    if (profile is None or not _is_production_adapter(adapter)
+            or not res.findings):
+        return res
+    reasons, proof, counts = _coverage_for(res, adapter_id)
+    bound = []
+    for f in res.findings:
+        if not isinstance(f, dict):
+            raise FindingError(
+                f"S1 contract: adapter {adapter_id!r} emitted a non-dict finding")
+        if FINDING_RECORD_KEY in f:
+            bound.append(f)  # already bound — never double-wrap
+            continue
+        # Preserve EVERY declared legacy alias from the original observation.
+        aliases = {k: v for k, v in f.items()
+                   if k in LEGACY_ALIAS_KEYS and k != FINDING_RECORD_KEY}
+        shared = dict(
+            adapter_id=adapter_id,
+            severity_origin=profile["severity_origin"],
+            confidence_origin=profile["confidence_origin"],
+            rule_id_origin=profile["rule_id_origin"],
+            target_class=profile["target_class"],
+            execution_status=res.status,
+            reasons=reasons, proof=proof, counts=counts,
+            legacy_aliases=aliases, step=step,
+            synthetic=bool(f.get("synthetic", False)),
+        )
+        if profile["mode"] == "raw":
+            bound.append(build_finding_record(
+                f, raw_record_type=str(f.get("type")), **shared))
+        else:
+            # Finding.from_dict() re-validates the stable finding_id, so a
+            # tampered legacy record cannot enter the unified chain.
+            v1 = Finding.from_dict(f)
+            bound.append(build_finding_record_from_finding(
+                v1, raw_record=dict(f),
+                raw_record_type=str(f.get("finding_type")), **shared))
+    res.findings = bound
+    return res
 
 
 def classify_timeout(phases: list[dict]) -> str:
@@ -217,7 +454,12 @@ class ToolAdapter:
         werr = policy.window_ok()
         if werr:
             return AdapterResult("ABORTED", False, f"authorization window: {werr}")
-        return self._run(ticket.target, timeout, log, step)
+        # S1 / P0-2: bind the unified Finding contract at the ONE production
+        # boundary the Runner actually calls. Every REFUSED/ABORTED guard
+        # above returns before this point, so no unauthorised execution can
+        # ever produce a FindingRecord.
+        result = self._run(ticket.target, timeout, log, step)
+        return _bind_finding_contract(result, self, step)
 
     def _run(self, target: str, timeout: int, log, step: dict | None = None) -> AdapterResult:
         raise NotImplementedError
@@ -243,18 +485,33 @@ class HTTPProbeAdapter(ToolAdapter):
             # 4xx/5xx responses still prove the service answered.
             if exc.code == 429:
                 log.write("HTTP 429 rate limited\n")
+                # S1: rate limiting is an EXECUTION DIAGNOSTIC, not a security
+                # finding. It lives in meta (journalled via attempt_end.meta)
+                # and NEVER enters findings, so it cannot inflate counts.
                 return AdapterResult(
                     "FAILED",
                     False,
                     f"HTTP 429 (rate limited) at {url}",
                     no_retry=True,
                     quarantine=True,
+                    meta={"env_policy": "direct",
+                          "execution_diagnostics": [execution_diagnostic(
+                              "HTTP_429_RATE_LIMITED", "EXECUTION_FAILURE",
+                              "INVALIDATES",
+                              "rate limited before a service observation "
+                              "could be produced; no Finding emitted")]},
                 )
             status, server, body = exc.code, exc.headers.get("Server", ""), ""
         except Exception as exc:  # noqa: BLE001 - honest failure reporting
             log.write(f"probe error: {exc.__class__.__name__}: {exc}\n")
             return AdapterResult(
-                "FAILED", False, f"probe failed: {exc.__class__.__name__}: {exc}"
+                "FAILED", False, f"probe failed: {exc.__class__.__name__}: {exc}",
+                meta={"env_policy": "direct",
+                      "execution_diagnostics": [execution_diagnostic(
+                          "HTTP_TRANSPORT_ERROR", "EXECUTION_FAILURE",
+                          "INVALIDATES",
+                          "transport failure before a service observation "
+                          "could be produced; no Finding emitted")]},
             )
         log.write(f"HTTP {status} server={server!r} body_bytes={len(body)}\n")
         finding = {
@@ -536,9 +793,30 @@ class BanditAdapter(ToolAdapter):
         log.write(proc.stdout[-30000:])
         try:
             data = json.loads(proc.stdout or "{}")
-        except json.JSONDecodeError:
+        except (json.JSONDecodeError, ValueError):
             return AdapterResult("FAILED", False, "bandit output not valid JSON")
-        results = data.get("results") or []
+        # S1 / D-11 3.3 fail-closed contract: the OLD `data.get("results") or
+        # []` silently converted a missing / None / non-list `results` into
+        # "0 findings, COMPLETED" — i.e. a CLEAN scan claimed on unusable
+        # output. A malformed report is now an explicit FAILED step with NO
+        # findings harvested, never a success and never a coverage claim.
+        if not isinstance(data, dict):
+            return AdapterResult("FAILED", False,
+                                 "bandit report is not a JSON object (fail-closed)")
+        results = data.get("results")
+        if not isinstance(results, list):
+            return AdapterResult(
+                "FAILED", False,
+                "bandit report missing/invalid 'results' array "
+                "(fail-closed: no clean result assumed)")
+        errors = data.get("errors")
+        errors_valid = isinstance(errors, list)
+        n_errors = len(errors) if errors_valid else 0
+        if proc.returncode not in (0, 1):
+            return AdapterResult(
+                "FAILED", False,
+                f"bandit exit {proc.returncode} (scan did not complete); "
+                "findings not harvested")
         findings = [
             {
                 "type": "bandit_finding",
@@ -555,6 +833,11 @@ class BanditAdapter(ToolAdapter):
             True,
             f"bandit exit {proc.returncode}, {len(findings)} finding(s)",
             findings,
+            meta={"results_array_valid": True,
+                  "results_seen": len(results),
+                  "errors_array_valid": errors_valid,
+                  "errors_seen": n_errors,
+                  "returncode": proc.returncode},
         )
 
 

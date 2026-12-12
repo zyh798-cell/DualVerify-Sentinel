@@ -397,17 +397,35 @@ check("G2-KNOWN-LIMIT", FAKE_BARE_SECRET in g2,
 
 # ==========================================================================
 # T5. legacy-format compatibility
+# --------------------------------------------------------------------------
+# S1 / D-11 3.3: adapters.py is now an AUTHORISED S1 source file. The old
+# "adapters.py must not import findings" freeze assertion described the
+# pre-S1 architecture and is deliberately REPLACED by a POSITIVE assertion
+# that the unified contract is really bound at the production execute()
+# boundary. The pre-S1 frozen hash is preserved below as HISTORICAL evidence
+# (never deleted, never overwritten); docs/ and the protected copy keep their
+# original pins untouched.
 # ==========================================================================
+HISTORICAL_ADAPTERS_SHA256 = (
+    "65ece047b13784e0efbf00bd71166279734ea150a90ec56db5830bd551098f59")
+S1_ADAPTERS_SHA256_PREFIX = "456f1097cf0a51d95"
 src = (ROOT / "vuln_hunter" / "adapters.py").read_text(encoding="utf-8")
-check("T5-01", "findings" not in re.findall(r"^from \.\w+|^import \w+", src, re.M).__str__()
-      and "from .findings" not in src and "import findings" not in src,
-      "T5a: adapters.py does NOT import the findings module")
+adapter_hash = hashlib.sha256((ROOT / "vuln_hunter" / "adapters.py").read_bytes()).hexdigest()
+check("T5-01", "from .findings import (" in src
+      and "return _bind_finding_contract(result, self, step)" in src
+      and "_FINDING_PROFILES" in src,
+      "T5a: adapters.py binds the unified Finding contract at the "
+      "production execute() boundary (S1 / D-11 3.3)")
+check("T5-01b", HISTORICAL_ADAPTERS_SHA256 != adapter_hash,
+      "T5a2: pre-S1 frozen hash retained as historical evidence; the "
+      "authorised S1 change is real, not a no-op")
 check("T5-02", 'class AdapterResult:' in src and '"type": "http_service"' in src
       and '"type": "nuclei_finding"' in src and '"type": "bandit_finding"' in src,
       "T5b: the three legacy finding shapes are still verbatim in adapters.py")
-adapter_hash = hashlib.sha256((ROOT / "vuln_hunter" / "adapters.py").read_bytes()).hexdigest()
-check("T5-03", adapter_hash.startswith("65ece047b13784e0"),
-      "T5c: adapters.py SHA-256 prefix 65ece047b13784e0 unchanged")
+check("T5-03", adapter_hash.startswith(S1_ADAPTERS_SHA256_PREFIX),
+      f"T5c: adapters.py SHA-256 pin updated to the authorised S1 build "
+      f"{S1_ADAPTERS_SHA256_PREFIX}... (historical "
+      f"{HISTORICAL_ADAPTERS_SHA256[:16]}... preserved)")
 for name, exp in [("runner.py", "29d71dc54f34bc02"), ("report.py", "59caebb3094896f1")]:
     h = hashlib.sha256((ROOT / "vuln_hunter" / name).read_bytes()).hexdigest()
     check(f"T5-{4 + ['runner.py', 'report.py'].index(name)}", h.startswith(exp),

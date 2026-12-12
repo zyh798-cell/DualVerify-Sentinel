@@ -1,0 +1,527 @@
+"""S1 / P0-2 (D-11 phase 3.3) — unified Finding contract acceptance suite.
+
+Run:  python tests/test_s1_finding_contract.py
+Exits 0 only when every check passes.
+
+SCOPE: this suite validates the S1 slice ONLY — the v2 data contract, its
+strict read path, real production-adapter binding through ToolAdapter.execute(),
+coverage precedence, execution-diagnostic separation, Bandit fail-closed
+behaviour and the untouched protection boundary. Runner/Journal/consumer
+wiring (S2/S3), cross-tool correlation (S4) and OSV (S5) are NOT in scope.
+"""
+import hashlib
+import json
+import sys
+import tempfile
+import urllib.error
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from types import SimpleNamespace
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+
+from vuln_hunter import adapters as A  # noqa: E402
+from vuln_hunter import findings as F  # noqa: E402
+from vuln_hunter.adapters_ext.gitleaks import GitleaksAdapter  # noqa: E402
+from vuln_hunter.adapters_ext.semgrep import SemgrepAdapter  # noqa: E402
+from vuln_hunter.policy import PolicyEngine  # noqa: E402
+
+failures = 0
+checks_run = 0
+
+
+def check(case_id: str, cond: bool, note: str = ""):
+    global failures, checks_run
+    checks_run += 1
+    if not cond:
+        failures += 1
+    print(f"[{'PASS' if cond else 'FAIL'}] {case_id} — {note}")
+
+
+def raises_fe(fn) -> bool:
+    try:
+        fn()
+    except F.FindingError:
+        return True
+    return False
+
+
+def current_window() -> str:
+    fmt = "%Y-%m-%dT%H:%MZ"
+    now = datetime.now(timezone.utc)
+    return (f"{(now - timedelta(minutes=5)).strftime(fmt)}"
+            f"/{(now + timedelta(hours=2)).strftime(fmt)}")
+
+
+def base_scope(**kw) -> dict:
+    d = {"client": "s1-contract-test", "in_scope": ["127.0.0.1"],
+         "out_of_scope": ["none"], "window": current_window(),
+         "confirmed_by": "s1-contract-test"}
+    d.update(kw)
+    return d
+
+
+class NullLog:
+    def write(self, *_a, **_k):
+        return None
+
+    def flush(self):
+        return None
+
+
+BASE_KEYS = {
+    "schema_version", "finding_id", "tool", "finding_type", "title",
+    "severity", "target", "location", "rule_id", "description",
+    "evidence", "evidence_redacted", "references",
+}
+
+HP_RAW = {"type": "http_service", "url": "http://127.0.0.1:8080/",
+          "status": 200, "server": "nginx", "title": "Lab"}
+NU_RAW = {"type": "nuclei_finding", "template": "lab-tpl-1", "severity": "high",
+          "name": "lab match", "host": "http://127.0.0.1:8080",
+          "matched_at": "http://127.0.0.1:8080/"}
+BA_RAW = {"type": "bandit_finding", "test_id": "B101", "severity": "HIGH",
+          "filename": "lab/a.py", "line": 3, "issue": "lab issue"}
+
+
+def v1_dict(tool, ftype, rule, location="lab/a.py:1"):
+    f = F.Finding(tool=tool, finding_type=ftype, title=f"{tool}: {rule}",
+                  severity="high", target="lab", location=location,
+                  rule_id=rule, description="lab observation")
+    d = f.to_dict()
+    d["name"] = "legacy render alias"
+    return d
+
+
+GL_V1 = v1_dict("gitleaks", "gitleaks_finding", "gl-rule-1")
+SG_V1 = v1_dict("semgrep", "semgrep_finding", "check-1")
+
+
+def run_production(adapter_cls, adapter_id, target, raws, meta, step,
+                   status="COMPLETED", target_kind="net"):
+    """Go through the REAL ToolAdapter.execute() gate (RunTicket + live
+    policy). Only _run() is stubbed, so this proves the production entry —
+    not a standalone helper — actually consumes the unified contract."""
+    pol = PolicyEngine(base_scope(), "vuln_validation")
+    ticket = pol.issue_ticket(target, adapter_id, target_kind=target_kind)
+    inst = adapter_cls()
+    inst._run = lambda t, timeout, log, step=None: A.AdapterResult(
+        status, status == "COMPLETED", "stub observation",
+        [dict(r) for r in raws], meta=dict(meta))
+    return inst.execute(ticket, policy=pol, timeout=5, log=NullLog(), step=step)
+
+
+def net_step(sid, target):
+    return {"id": sid, "adapter": "nuclei", "target": target,
+            "target_kind": "net"}
+
+
+def fs_step(sid, target, adapter):
+    return {"id": sid, "adapter": adapter, "target": target,
+            "target_kind": "fs_path"}
+
+
+print("=" * 78)
+print("S1 / P0-2 UNIFIED FINDING CONTRACT — ACCEPTANCE TESTS")
+print("=" * 78)
+
+# ==========================================================================
+# A. contract constants + canonical encoding separation
+# ==========================================================================
+check("S1-A01", F.SCHEMA_VERSION == 1 and F.SCHEMA_VERSION_V2 == 2
+      and F.GRANULARITY == "SINGLE_EXECUTION",
+      "v1/v2 versions declared; S1 granularity is SINGLE_EXECUTION")
+check("S1-A02", F.COVERAGE_LEVELS ==
+      ("COMPLETE", "PARTIAL", "INCOMPLETE", "UNKNOWN"),
+      "coverage vocabulary is the closed four-level set")
+check("S1-A03", F.canonical_id({"a": 1}) == b'{"a":1}'
+      and F.canonical_journal({"a": 1}) == b'{"a": 1}',
+      "canonical_id (compact) and canonical_journal (default separators) "
+      "are byte-distinct and match their respective consumers")
+check("S1-A04", F.digest_id({"a": 1}) != F.digest_journal({"a": 1}),
+      "identity digests and journal-correlated digests cannot be confused")
+check("S1-A05", F.ID_ALGORITHM == "sha256-5tuple-v1"
+      and F.CORRELATION_ALGORITHM == "dvs-correlation-v1"
+      and F.FINDING_RECORD_KEY == "finding_record",
+      "identity / correlation / payload keys are versioned and explicit")
+
+# ==========================================================================
+# B. strict v1 read, v2 round-trip, fail-closed rejection
+# ==========================================================================
+legacy = F.Finding(tool="legacy", finding_type="legacy_finding",
+                   title="legacy", severity="low", target="lab",
+                   location="lab:1", rule_id="r1", description="d").to_dict()
+migrated = F.read_finding_record(legacy)
+check("S1-B01", isinstance(migrated, F.FindingRecord)
+      and migrated.granularity == "SINGLE_EXECUTION"
+      and len(migrated.occurrences) == 1,
+      "strict v1 dict migrates into the single-execution v2 model")
+check("S1-B02", migrated.coverage.level == "UNKNOWN"
+      and migrated.verification.state == "UNKNOWN"
+      and migrated.conclusion.state == "UNKNOWN",
+      "migrated v1 claims NO coverage / NO verification / NO conclusion")
+check("S1-B03", migrated.finding["finding_id"] == legacy["finding_id"]
+      and migrated.execution.status == "UNKNOWN",
+      "v1 identity preserved; execution status expressed separately")
+check("S1-B04", F.parse_finding_record(migrated.to_dict()).to_dict()
+      == migrated.to_dict(),
+      "v2 round-trip is byte-stable through parse(to_dict(x))")
+check("S1-B05", raises_fe(lambda: F.read_finding_record(
+      {"schema_version": 9, "tool": "x"})),
+      "unknown schema_version rejected (no silent downgrade)")
+check("S1-B06", raises_fe(lambda: F.read_finding_record(
+      {"schema_version": 1, "evil": 1, **{k: legacy[k] for k in BASE_KEYS}})),
+      "undeclared v1 key rejected")
+check("S1-B07", raises_fe(lambda: F.read_finding_record(
+      {"type": "http_service", "url": "http://x"})),
+      "legacy raw tool dict is NOT accepted as a v1 unified record")
+
+emission = F.build_finding_record(
+    dict(HP_RAW), adapter_id="http_probe", raw_record_type="http_service",
+    severity_origin="system_default", confidence_origin="not_reported",
+    rule_id_origin="system_defined", target_class="url",
+    execution_status="COMPLETED", reasons=[], proof=[])
+rec_hp = F.read_finding_record(emission)
+check("S1-B08", isinstance(rec_hp, F.FindingRecord),
+      "emission dict reads back through the authoritative v2 payload")
+bad = dict(emission)
+bad["severity"] = "critical"
+check("S1-B09", raises_fe(lambda: F.read_finding_record(bad)),
+      "forged v1 projection (severity disagrees with payload) rejected")
+bad2 = dict(emission)
+bad2["schema_version"] = 9
+check("S1-B10", raises_fe(lambda: F.read_finding_record(bad2)),
+      "emission top level declaring a non-v1 version rejected")
+bad3 = dict(emission)
+bad3["undeclared_bare_key"] = 1
+check("S1-B11", raises_fe(lambda: F.read_finding_record(bad3)),
+      "undeclared bare key on an emission dict rejected")
+p = rec_hp.to_dict()
+p["bogus_key"] = 1
+check("S1-B12", raises_fe(lambda: F.parse_finding_record(p)),
+      "unknown key inside v2 payload rejected")
+p2 = rec_hp.to_dict()
+p2["occurrences"] = [p2["occurrences"][0], p2["occurrences"][0]]
+check("S1-B13", raises_fe(lambda: F.parse_finding_record(p2)),
+      "multi-occurrence record rejected (S1 forbids cross-run mixing)")
+p3 = rec_hp.to_dict()
+p3["schema_version"] = 9
+check("S1-B14", raises_fe(lambda: F.parse_finding_record(p3)),
+      "unknown v2 schema_version rejected")
+p4 = rec_hp.to_dict()
+p4["review_required"] = "yes"
+check("S1-B15", raises_fe(lambda: F.parse_finding_record(p4)),
+      "wrong type in a required v2 field rejected")
+
+# ==========================================================================
+# C. REAL production path: five adapters bound through ToolAdapter.execute()
+# ==========================================================================
+CASES = [
+    ("http_probe", A.HTTPProbeAdapter, "127.0.0.1:8080", [HP_RAW],
+     {"env_policy": "direct"}, net_step("s1-probe", "127.0.0.1:8080"), "net", "raw"),
+    ("nuclei", A.NucleiAdapter, "127.0.0.1:8080", [NU_RAW],
+     {"output_valid": True}, net_step("s2-nuclei", "127.0.0.1:8080"), "net", "raw"),
+    ("bandit", A.BanditAdapter, "lab", [BA_RAW],
+     {"results_array_valid": True, "results_seen": 1,
+      "errors_array_valid": True, "errors_seen": 0},
+     fs_step("s3-bandit", "lab", "bandit"), "fs_path", "raw"),
+    ("gitleaks", GitleaksAdapter, "lab", [GL_V1],
+     {"records_seen": 1, "records_skipped": 0},
+     fs_step("s4-gitleaks", "lab", "gitleaks"), "fs_path", "v1"),
+    ("semgrep", SemgrepAdapter, "lab", [SG_V1],
+     {"completeness": "COMPLETE", "records_seen": 1, "records_used": 1,
+      "records_skipped": 0, "errors_seen": 0, "paths_skipped": 0,
+      "completeness_reasons": []},
+     fs_step("s5-semgrep", "lab", "semgrep"), "fs_path", "v1"),
+]
+BOUND = {}
+for aid, cls, target, raws, meta, step, kind, mode in CASES:
+    res = run_production(cls, aid, target, raws, meta, step, target_kind=kind)
+    f = res.findings[0]
+    rec = F.read_finding_record(f)
+    BOUND[aid] = (res, f, rec)
+    raw = raws[0]
+    ok_aliases = all(k in f and f[k] == v for k, v in raw.items()
+                     if k in F.LEGACY_ALIAS_KEYS)
+    check(f"S1-C[{aid}]-01", "finding_record" in f
+          and isinstance(f["finding_record"], dict),
+          f"{aid}: execute() emits the authoritative v2 payload")
+    check(f"S1-C[{aid}]-02", set(f) <= (BASE_KEYS | set(F.LEGACY_ALIAS_KEYS)),
+          f"{aid}: every top-level key is declared (no undeclared bare keys)")
+    check(f"S1-C[{aid}]-03", ok_aliases and all(k in f for k in BASE_KEYS),
+          f"{aid}: all 13 base fields present; every declared legacy alias "
+          "preserved verbatim")
+    check(f"S1-C[{aid}]-03b", f["severity"] in F.ALLOWED_SEVERITY
+          and rec.occurrences[0].source.raw_record.get("severity")
+          == raw.get("severity"),
+          f"{aid}: top-level severity is NORMALISED, while the raw tool "
+          "severity stays in SourceContext.raw_record (no evidence loss)")
+    check(f"S1-C[{aid}]-04", rec.occurrences[0].source.raw_record == raw,
+          f"{aid}: SourceContext.raw_record preserves the ORIGINAL observation")
+    check(f"S1-C[{aid}]-05", rec.occurrences[0].source.raw_record_digest
+          == F.digest_journal(raw),
+          f"{aid}: record_digest is canonical_journal over the raw observation")
+    check(f"S1-C[{aid}]-06", rec.finding["finding_id"] == f["finding_id"]
+          and rec.execution.status == res.status
+          and rec.execution.adapter_id == aid,
+          f"{aid}: identity + execution context bound correctly")
+    check(f"S1-C[{aid}]-07", rec.evidence_refs[0].state == "PENDING"
+          and rec.evidence_refs[0].journal_seq is None,
+          f"{aid}: S1 evidence_ref is PENDING, never claims a Journal event")
+    check(f"S1-C[{aid}]-08", rec.verification.state == "UNKNOWN"
+          and rec.conclusion.state == "UNKNOWN",
+          f"{aid}: tool observation is NOT a verified/concluded vulnerability")
+
+check("S1-C09", "type" not in BOUND["gitleaks"][1]
+      and "type" not in BOUND["semgrep"][1],
+      "v1-mode adapters do not get an invented legacy 'type' key")
+check("S1-C10", BOUND["http_probe"][1]["rule_id"] == "http-probe"
+      and BOUND["http_probe"][2].finding["rule_id"] == "http-probe",
+      "existing http-probe rule id preserved — NO S1 identity migration")
+
+# undeclared / lab stand-ins must never be bound
+class LabNuclei(A.ToolAdapter):
+    id, risk = "nuclei", "R2"
+
+    def _run(self, target, timeout, log, step=None):
+        return A.AdapterResult("COMPLETED", True, "synthetic",
+                               [{"type": "nuclei_finding", "template": "lab"}])
+
+
+lab_res = A._bind_finding_contract(LabNuclei()._run("x", 1, NullLog()),
+                                   LabNuclei(), None)
+check("S1-C11", "finding_record" not in lab_res.findings[0],
+      "synthetic lab stand-in reusing id='nuclei' is NOT laundered into "
+      "the authoritative evidence chain")
+check("S1-C12", A._bind_finding_contract(BOUND["nuclei"][0],
+                                         A.NucleiAdapter(), None).findings[0]
+      == BOUND["nuclei"][1],
+      "binding is idempotent (never double-wraps)")
+
+# ==========================================================================
+# D. identity stability + correlation separation
+# ==========================================================================
+ids = {F.normalize(dict(NU_RAW)).finding_id for _ in range(5)}
+check("S1-D01", len(ids) == 1 and ids.pop() == BOUND["nuclei"][2].finding["finding_id"],
+      "finding_id is stable and identical to the unchanged v1 normalizer")
+key1 = F.compute_correlation_key("http://EXAMPLE.com:80/a?b=2&a=1#f",
+                                 "http://EXAMPLE.com/a?a=1&b=2", "url")
+key2 = F.compute_correlation_key("http://example.com/a?a=1&b=2",
+                                 "http://example.com/a?a=1&b=2", "url")
+check("S1-D02", key1 == key2 and key1.startswith("cor_"),
+      "correlation normalisation is deterministic (default port/case/query)")
+nrec = BOUND["nuclei"][2]
+check("S1-D03", nrec.correlation.correlation_key.startswith("cor_")
+      and nrec.correlation.correlation_key != nrec.finding["finding_id"]
+      and nrec.correlation.status == "NONE"
+      and nrec.correlation.confirmed_group_id is None,
+      "correlation_key is candidate-only; never a merge or confirmation")
+check("S1-D04", nrec.correlation.algorithm == F.CORRELATION_ALGORITHM
+      and nrec.id_algorithm == F.ID_ALGORITHM,
+      "identity and correlation algorithms are separately versioned")
+check("S1-D05", nrec.id_alias_applied is False
+      and nrec.legacy_finding_id is None,
+      "S1 declares no identity alias / migration")
+
+# ==========================================================================
+# E. coverage precedence + honest proof
+# ==========================================================================
+check("S1-E01", F.resolve_coverage([], [], "COMPLETED") == "UNKNOWN",
+      "no positive proof -> UNKNOWN (COMPLETE is forbidden)")
+check("S1-E02", F.resolve_coverage([], ["exit_0"], "FAILED") == "UNKNOWN",
+      "non-COMPLETED execution pinned to UNKNOWN even with proof")
+inv = F.coverage_reason("X", "EXECUTION_FAILURE", "INVALIDATES", "adapter", "x", True)
+deg = F.coverage_reason("Y", "PARTIAL_RESULT", "DEGRADES", "adapter", "x", True)
+unp = F.coverage_reason("Z", "TOOL_CANNOT_PROVE_COVERAGE", "UNPROVABLE",
+                        "adapter", "x", False)
+check("S1-E03", F.resolve_coverage([inv, deg, unp], ["exit_0"], "COMPLETED")
+      == "INCOMPLETE",
+      "precedence INCOMPLETE > UNKNOWN > PARTIAL > COMPLETE (INVALIDATES wins)")
+check("S1-E04", F.resolve_coverage([deg, unp], ["exit_0"], "COMPLETED")
+      == "UNKNOWN" and F.resolve_coverage([deg], ["exit_0"], "COMPLETED")
+      == "PARTIAL",
+      "UNPROVABLE outranks DEGRADES; DEGRADES outranks COMPLETE")
+check("S1-E05", F.resolve_coverage([], ["exit_0"], "COMPLETED") == "COMPLETE",
+      "COMPLETE requires BOTH positive proof and a COMPLETED execution")
+check("S1-E06", BOUND["http_probe"][2].coverage.level == "UNKNOWN"
+      and BOUND["nuclei"][2].coverage.level == "UNKNOWN",
+      "single HTTP GET and nuclei JSONL never claim complete coverage")
+check("S1-E07", BOUND["bandit"][2].coverage.level == "COMPLETE"
+      and BOUND["gitleaks"][2].coverage.level == "COMPLETE"
+      and BOUND["semgrep"][2].coverage.level == "COMPLETE",
+      "tools that DO report positive completeness facts reach COMPLETE")
+check("S1-E08", BOUND["http_probe"][2].execution.status == "COMPLETED"
+      and BOUND["http_probe"][2].coverage.level == "UNKNOWN",
+      "execution status and coverage are independent fields")
+
+# semgrep PARTIAL -> PARTIAL
+sg_partial = run_production(
+    SemgrepAdapter, "semgrep", "lab", [SG_V1],
+    {"completeness": "PARTIAL", "records_seen": 1, "records_used": 1,
+     "records_skipped": 0, "errors_seen": 0, "paths_skipped": 1,
+     "completeness_reasons": ["explained skipped paths"]},
+    fs_step("s5-semgrep", "lab", "semgrep"), target_kind="fs_path")
+check("S1-E09", F.read_finding_record(sg_partial.findings[0]).coverage.level
+      == "PARTIAL",
+      "semgrep PARTIAL completeness maps to PARTIAL coverage")
+
+# FAILED step with partial observations: retained, INCOMPLETE, review_required
+failed = run_production(
+    A.NucleiAdapter, "nuclei", "127.0.0.1:8080", [NU_RAW],
+    {"output_valid": False}, net_step("s2-nuclei", "127.0.0.1:8080"),
+    status="FAILED")
+frec = F.read_finding_record(failed.findings[0])
+check("S1-E10", len(failed.findings) == 1 and frec.execution.status == "FAILED"
+      and frec.coverage.level == "INCOMPLETE" and frec.review_required is True,
+      "FAILED step keeps partial observations with INCOMPLETE coverage "
+      "and review_required=True (no evidence discarded, no false COMPLETE)")
+
+# ==========================================================================
+# F. execution diagnostics are NOT security findings
+# ==========================================================================
+diag = F.execution_diagnostic("HTTP_429_RATE_LIMITED", "EXECUTION_FAILURE",
+                              "INVALIDATES", "no observation produced")
+check("S1-F01", set(diag) == {"reason_code", "category", "impact", "source",
+                              "detail", "review_required"}
+      and "finding_id" not in diag and diag["impact"] == "INVALIDATES",
+      "execution diagnostic is a structured CoverageReason-shaped record, "
+      "never a Finding")
+
+
+class Fake429:
+    def open(self, req, timeout=None):
+        raise urllib.error.HTTPError("http://x", 429, "Too Many Requests",
+                                    {}, None)
+
+
+class FakeTransport:
+    def open(self, req, timeout=None):
+        raise OSError("connection refused")
+
+
+for label, opener, code in [("429", Fake429(), "HTTP_429_RATE_LIMITED"),
+                            ("transport", FakeTransport(), "HTTP_TRANSPORT_ERROR")]:
+    with mock.patch.object(A.urllib.request, "build_opener", return_value=opener):
+        r = A.HTTPProbeAdapter()._run("127.0.0.1:8080", 5, NullLog())
+    check(f"S1-F02[{label}]", r.status == "FAILED" and r.findings == []
+          and r.meta["execution_diagnostics"][0]["reason_code"] == code
+          and "finding_record" not in json.dumps(r.meta, ensure_ascii=False),
+          f"{label} failure produces ZERO findings; diagnostic lives in meta")
+
+# ==========================================================================
+# G. Bandit fail-closed on missing / malformed `results`
+# ==========================================================================
+src_dir = Path(tempfile.mkdtemp(prefix="dvs-s1-bandit-"))
+
+
+def bandit_run(stdout, rc=0):
+    proc = SimpleNamespace(stdout=stdout, stderr="", returncode=rc)
+    with mock.patch.object(A.subprocess, "run", return_value=proc):
+        return A.BanditAdapter()._run(str(src_dir), 5, NullLog())
+
+
+for label, payload, rc in [
+    ("missing_results", "{}", 0),
+    ("null_results", '{"results": null}', 0),
+    ("non_list_results", '{"results": "oops"}', 0),
+    ("non_object_report", "[]", 0),
+    ("invalid_json", "{not json", 0),
+    ("error_exit", json.dumps({"results": [BA_RAW], "errors": []}), 2),
+]:
+    r = bandit_run(payload, rc)
+    check(f"S1-G01[{label}]", r.status == "FAILED" and r.findings == [],
+          f"bandit {label} -> FAILED with NO findings harvested (fail-closed)")
+
+good = bandit_run(json.dumps({"results": [BA_RAW], "errors": []}), 0)
+check("S1-G02", good.status == "COMPLETED" and len(good.findings) == 1
+      and good.meta["results_array_valid"] is True,
+      "well-formed bandit report still harvests its real finding")
+bres = A._bind_finding_contract(good, A.BanditAdapter(), None)
+check("S1-G03", F.read_finding_record(bres.findings[0]).coverage.level
+      == "COMPLETE",
+      "bandit with results + empty errors array proves COMPLETE coverage")
+no_errors = bandit_run(json.dumps({"results": [BA_RAW]}), 0)
+nres = A._bind_finding_contract(no_errors, A.BanditAdapter(), None)
+check("S1-G04", F.read_finding_record(nres.findings[0]).coverage.level
+      == "UNKNOWN",
+      "bandit without a verifiable errors array never claims COMPLETE")
+
+# ==========================================================================
+# H. protection boundary (S1 must NOT touch S2/S3 or frozen artefacts)
+# ==========================================================================
+PROTECTED = {
+    "vuln_hunter/runner.py":
+        "29d71dc54f34bc024bde13cc8ec5fcac2745fddeb676ad302aaa5320ebcd842c",
+    "vuln_hunter/report.py":
+        "59caebb3094896f1a6eb0e63de16b87d59c52a6512a77d2e0661a54e60761683",
+    "vuln_hunter/journal.py":
+        "d111ff77ca81982f37f5f1307d104bbfb46f8c8b03db772b6a876ea8d6e505b8",
+    "vuln_hunter/__main__.py":
+        "704e58fc26d547a46f29f74156bc38947acfe91069beb0229ee3e224f49a1b58",
+    "vuln_hunter/planner.py":
+        "251f760ab1cc920d4bf1097e5a9ac71839323bda765b7b17b0d54dbdaeddb05f",
+    "vuln_hunter/adapters_ext/semgrep.py":
+        "5002660a5c3f031fb53c0ea16bc8da1875b6b5edb396db306d4a3dec3df81f3e",
+    "vuln_hunter/adapters_ext/gitleaks.py":
+        "630139aa1f5187b62b06b2f6f4ff1c77d0c62892eb9d40aff1a165e01522937a",
+    "tests/test_d2d1_proccleanup.py":
+        "1cd2b9483c4869c4fbad4ecadeafaad8b67a1396b69d8694bb62852a2c194c13",
+    "tests/test_d2d0_d2d4.py":
+        "840046857997917bec2dd542c7af6819261001af42bce5a6aa14684bf668aaf9",
+}
+for rel, expected in PROTECTED.items():
+    actual = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
+    check(f"S1-H[{rel.split('/')[-1]}]", actual == expected,
+          f"{rel} byte-identical to the phase-3.2 baseline")
+
+# ==========================================================================
+# I. real Runner -> Journal -> Report compatibility (NO S2/S3 source edits)
+# ==========================================================================
+from vuln_hunter.journal import EvidenceJournal, _canonical  # noqa: E402
+from vuln_hunter.runner import Executor  # noqa: E402
+from vuln_hunter.report import render_report  # noqa: E402
+
+tmpI = Path(tempfile.mkdtemp(prefix="dvs-s1-e2e-"))
+jI = EvidenceJournal(tmpI / "journal.jsonl")
+polI = PolicyEngine(base_scope(), "vuln_validation")
+exI = Executor(polI, jI, tmpI / "ev", sleep_fn=lambda s: None)
+instI = A.NucleiAdapter()
+instI._run = lambda t, timeout, log, step=None: A.AdapterResult(
+    "COMPLETED", True, "stub observation", [dict(NU_RAW)],
+    meta={"output_valid": True})
+A._REGISTRY["nuclei"] = instI  # test-local registry swap; NO source change
+recI = exI.run_step({"id": "s2-nuclei", "adapter": "nuclei",
+                     "target": "127.0.0.1:8080", "timeout": 5,
+                     "target_kind": "net"})
+ends = [e for e in jI.read_all() if e.get("event") == "step_end"]
+step_findings = ends[-1]["findings"] if ends else []
+check("S1-I01", recI["status"] == "COMPLETED" and len(step_findings) == 1
+      and "finding_record" in step_findings[0],
+      "real Executor -> Journal step_end persists the authoritative v2 "
+      "payload (NOT an isolated data model)")
+check("S1-I02", bool(step_findings) and isinstance(
+      F.read_finding_record(step_findings[0]), F.FindingRecord),
+      "journalled v2 payload reads back through the strict unified reader")
+all_f = exI.findings()
+check("S1-I03", len(all_f) == 1 and "step" in all_f[0]
+      and isinstance(F.read_finding_record(all_f[0]), F.FindingRecord),
+      "Runner's step-injected view still reads as a valid emission dict")
+reportI = render_report(
+    mode="vuln_validation", risk="R2", scope_path="scope.json",
+    scope=base_scope(), gate_ok=True, gate_message="ok", plan=[],
+    results=exI.results, summary="COMPLETED", findings=all_f,
+    journal_path=str(jI.path), decision_trace=None, audit=None)
+check("S1-I04", isinstance(reportI, str) and "lab match" in reportI
+      and "high" in reportI,
+      "frozen report.py still renders the v1 compatibility projection "
+      "(name + severity) unchanged")
+check("S1-I05", F.canonical_journal({"a": 1}) == _canonical({"a": 1}),
+      "canonical_journal is byte-identical to journal._canonical "
+      "(the S2 two-phase evidence link can rely on it)")
+
+print("-" * 78)
+print(f"S1 / P0-2 CONTRACT ACCEPTANCE: "
+      f"{checks_run - failures}/{checks_run} checks passed")
+sys.exit(1 if failures else 0)
