@@ -23,6 +23,8 @@ import time
 from pathlib import Path
 
 from .adapters import AdapterResult, GateRequired, get_adapter
+from .evidence_link import make_link_key
+from .findings import EvidenceRef
 from .journal import utcnow
 from .policy import PolicyRefusal
 
@@ -46,6 +48,28 @@ def _summary_bucket(status: str) -> str:
     if status.startswith("TIMEOUT"):
         return "TIMEOUT"
     return "FAILED"
+
+
+def _finding_evidence_refs(findings) -> list:
+    """Collect the S1 evidence references of a step's findings.
+
+    S2-a wiring: every emission dict produced by build_finding_record carries a
+    v2 `finding_record` payload whose `evidence_refs` are EvidenceRef dicts.
+    References are emitted through journal.normalize_evidence_ref, so what is
+    journalled is exactly EvidenceRef.to_dict(). A finding without an
+    authoritative payload contributes nothing (never a fabricated reference).
+    """
+    refs = []
+    for f in findings or []:
+        if not isinstance(f, dict):
+            continue
+        payload = f.get("finding_record")
+        if not isinstance(payload, dict):
+            continue
+        for ref in payload.get("evidence_refs") or []:
+            if isinstance(ref, (dict, EvidenceRef)):
+                refs.append(ref)
+    return refs
 
 
 class Executor:
@@ -96,7 +120,7 @@ class Executor:
             }
             self.journal.append("step_start", **rec)
             self.results[sid] = rec
-            self.journal.append("step_end", **rec)
+            self._append_step_end(rec)
             return rec
         step_id = str(step_id)
         # 0b. idempotency guard: a step id runs at most once per Executor —
@@ -114,7 +138,7 @@ class Executor:
             }
             self.journal.append("step_start", **rec)
             self.results[step_id] = rec
-            self.journal.append("step_end", **rec)
+            self._append_step_end(rec)
             return rec
         except KeyError as exc:
             rec = {
@@ -124,7 +148,7 @@ class Executor:
             }
             self.journal.append("step_start", **rec)
             self.results[step_id] = rec
-            self.journal.append("step_end", **rec)
+            self._append_step_end(rec)
             return rec
         rec = {
             "id": step_id,
@@ -189,8 +213,53 @@ class Executor:
                                 else:
                                     rec.update(self._attempt_loop(step, adapter))
 
-        self.journal.append("step_end", **rec)
+        self._append_step_end(rec)
         return rec
+
+    def _append_step_end(self, rec: dict) -> None:
+        """Journal a step_end carrying the step's evidence references, then
+        bind every finding in it to that exact event (S2-b).
+
+        Uses EvidenceJournal.append_evidence when available (S2-a). A journal
+        object lacking that helper still gets an identical payload through
+        append() + normalise_evidence_ref, so behaviour does not depend on the
+        helper existing.
+
+        S2-b wiring: after the step_end is on disk, its REAL (seq, h) is read
+        from the journal's chain cursor; each finding in ordinal order gets a
+        new finding_index event whose link_key is derived from that identity.
+        A step with no findings appends nothing extra (never a fabricated
+        index); any failure (missing identity helper, invalid link input, write
+        error) propagates -- the association is never silently skipped."""
+        fields = dict(rec)
+        findings = fields.get("findings")
+        if findings is None:
+            findings = []
+        elif not isinstance(findings, (list, tuple)):
+            raise TypeError(
+                "findings must be a list, got " f"{type(findings).__name__}")
+        refs = _finding_evidence_refs(findings)
+        helper = getattr(self.journal, "append_evidence", None)
+        if callable(helper):
+            helper("step_end", refs=refs, **fields)
+        else:
+            from .journal import normalize_evidence_ref
+            self.journal.append(
+                "step_end",
+                evidence_refs=[normalize_evidence_ref(r) for r in refs],
+                **fields)
+        if not findings:
+            return
+        identity = getattr(self.journal, "last_identity", None)
+        if not callable(identity):
+            raise TypeError(
+                "journal lacks last_identity(); cannot bind finding_index "
+                "events without the step_end's real seq/h")
+        seq, h = identity()
+        linked_at = utcnow()
+        for ordinal, _finding in enumerate(findings):
+            self.journal.append_finding_index(
+                make_link_key(seq, h, ordinal), seq, h, ordinal, linked_at)
 
     def _attempt_loop(self, step: dict, adapter) -> dict:
         rec: dict = {"status": "FAILED", "attempts": 0}

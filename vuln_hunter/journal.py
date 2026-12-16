@@ -28,6 +28,11 @@ import json
 from datetime import datetime, timezone
 from pathlib import Path
 
+from .evidence_link import (
+    build_finding_index_record,
+    validate_finding_index_record,
+)
+
 GENESIS_PREV = "0" * 64
 
 
@@ -37,6 +42,79 @@ def utcnow() -> str:
 
 class JournalIntegrityError(Exception):
     """The on-disk journal failed integrity validation (corrupt/tampered)."""
+
+
+_EVIDENCE_REF_KEYS = frozenset({
+    "state", "record_digest", "evidence_kind", "evidence_path",
+    "journal_seq", "journal_h", "index_seq", "index_h",
+    "link_key", "linked_at", "failure_reason",
+})
+_EVIDENCE_REF_STR_OR_NULL = ("state", "record_digest", "evidence_kind",
+                             "evidence_path", "journal_h", "index_h",
+                             "link_key", "linked_at", "failure_reason")
+_EVIDENCE_REF_INT_OR_NULL = ("journal_seq", "index_seq")
+
+
+def _validate_evidence_ref_dict(d: dict) -> None:
+    """Structural contract check for a serialised evidence reference.
+
+    Enforced on EVERY input (EvidenceRef instances pass through to_dict()
+    first, so they are validated by the same rules). Fail-closed: missing
+    fields, wrong types or non-JSON values raise TypeError and can never
+    enter the chain silently. The key set is exactly EvidenceRef.to_dict()'s,
+    so legal references keep their existing serialisation semantics.
+    """
+    if not isinstance(d, dict):
+        raise TypeError(
+            f"evidence ref must be a dict, got {type(d).__name__}")
+    keys = set(d)
+    missing = _EVIDENCE_REF_KEYS - keys
+    unknown = keys - _EVIDENCE_REF_KEYS
+    if missing or unknown:
+        raise TypeError(
+            "evidence ref field mismatch "
+            f"(missing={sorted(missing)}, unknown={sorted(unknown)}); "
+            f"expected exactly {sorted(_EVIDENCE_REF_KEYS)}")
+    for k in _EVIDENCE_REF_STR_OR_NULL:
+        v = d[k]
+        if v is not None and not isinstance(v, str):
+            raise TypeError(f"evidence ref {k!r} must be str or null, "
+                            f"got {type(v).__name__}")
+    for k in _EVIDENCE_REF_INT_OR_NULL:
+        v = d[k]
+        if v is not None and (isinstance(v, bool) or not isinstance(v, int)):
+            raise TypeError(f"evidence ref {k!r} must be int or null, "
+                            f"got {type(v).__name__}")
+
+
+def normalize_evidence_ref(ref) -> dict:
+    """Normalise one evidence reference into the exact dict shape produced by
+    findings.EvidenceRef.to_dict().
+
+    Accepts an EvidenceRef instance (or any object exposing to_dict()) or an
+    already-serialised dict; BOTH go through the same structural validation,
+    so a hand-written dict can never bypass what a real EvidenceRef satisfies.
+    Fail-closed: anything that is not an evidence reference raises TypeError,
+    so a malformed reference can never enter the chain silently.
+
+    S2-a wiring only: this does NOT backfill journal_seq/journal_h/index_*.
+    The two-phase Journal association belongs to S2-b and stays out of scope.
+    """
+    if isinstance(ref, dict):
+        d = dict(ref)
+    else:
+        to_dict = getattr(ref, "to_dict", None)
+        if not callable(to_dict):
+            raise TypeError(
+                "evidence ref must be an EvidenceRef or a dict, got "
+                f"{type(ref).__name__}")
+        d = to_dict()
+    _validate_evidence_ref_dict(d)
+    try:
+        json.dumps(d, sort_keys=True, ensure_ascii=False)
+    except (TypeError, ValueError) as exc:
+        raise TypeError(f"evidence ref is not JSON-serialisable: {exc}") from exc
+    return d
 
 
 def _canonical(obj) -> bytes:
@@ -152,6 +230,54 @@ class EvidenceJournal:
         self._seq = seq
         self._prev = line["h"]
         return inner
+
+    def append_evidence(self, event: str, refs=None, **fields) -> dict:
+        """Append one event carrying a normalised `evidence_refs` list.
+
+        S2-a wiring: `refs` is an iterable of findings.EvidenceRef instances
+        (or already-serialised dicts); every entry is passed through
+        normalize_evidence_ref(), so the journalled payload carries exactly
+        EvidenceRef.to_dict(). The key is ALWAYS present — an empty list when
+        refs is None/empty — so consumers never have to guess whether the
+        event carries evidence. Two-phase association fields (journal_seq,
+        journal_h, index_*) are NOT backfilled here; that belongs to S2-b.
+        Write/integrity behaviour is identical to append().
+        """
+        if refs is None:
+            refs = []
+        if isinstance(refs, (str, bytes)) or isinstance(refs, dict):
+            raise TypeError(
+                "refs must be an iterable of evidence references, got "
+                f"{type(refs).__name__}")
+        normalized = [normalize_evidence_ref(r) for r in refs]
+        return self.append(event, evidence_refs=normalized, **fields)
+
+    def last_identity(self) -> tuple[int, str]:
+        """Return the chain identity (seq, h) of the most recently appended
+        event, or (-1, GENESIS_PREV) for an empty journal.
+
+        S2-b wiring: lets the runner learn the REAL seq/h of the step_end it
+        just appended (read from the in-memory chain cursor, never fabricated
+        and never re-read from disk) so it can bind finding_index events to
+        that exact event."""
+        return self._seq, self._prev
+
+    def append_finding_index(self, link_key, journal_seq, journal_h,
+                             finding_ordinal, linked_at) -> tuple[int, str]:
+        """Append one S2-b ``finding_index`` event; return its own (seq, h).
+
+        The 8-key payload is built and strictly validated by evidence_link
+        BEFORE anything is written, so a non-conforming input raises
+        TypeError and leaves the chain untouched. The write itself reuses the
+        generic append(), so write/integrity behaviour is identical. The
+        returned identity is the NEW event's own seq/h, taken from the chain
+        cursor after the append (never a guessed or caller-supplied value)."""
+        payload = build_finding_index_record(
+            link_key, journal_seq, journal_h, finding_ordinal, linked_at)
+        validate_finding_index_record(payload)
+        fields = {k: v for k, v in payload.items() if k != "event"}
+        self.append(payload["event"], **fields)
+        return self._seq, self._prev
 
     def read_all(self) -> list[dict]:
         """Return the inner records (ts/event/fields) in file order.

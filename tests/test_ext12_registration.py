@@ -181,8 +181,8 @@ check("B-02", "after-import False" in out,
       "importing vuln_hunter.__main__ alone still does NOT register")
 check("B-03", "after-start True" in out and "gitleaks" in out,
       "calling main() (CLI start-up) registers gitleaks explicitly")
-check("B-04", "['bandit', 'gitleaks', 'http_probe', 'nuclei']" in out,
-      "CLI registry = built-in trio + gitleaks, nothing else")
+check("B-04", "['bandit', 'gitleaks', 'http_probe', 'nuclei', 'semgrep']" in out,
+      "CLI registry = built-in trio + gitleaks + semgrep, nothing else")
 cli_gate = subprocess.run(
     [sys.executable, "-m", "vuln_hunter", "gate-check", str(scope_path)],
     capture_output=True, text=True, cwd=str(ROOT), timeout=120)

@@ -426,10 +426,24 @@ check("T5-03", adapter_hash.startswith(S1_ADAPTERS_SHA256_PREFIX),
       f"T5c: adapters.py SHA-256 pin updated to the authorised S1 build "
       f"{S1_ADAPTERS_SHA256_PREFIX}... (historical "
       f"{HISTORICAL_ADAPTERS_SHA256[:16]}... preserved)")
-for name, exp in [("runner.py", "29d71dc54f34bc02"), ("report.py", "59caebb3094896f1")]:
+HISTORICAL_RUNNER_SHA256_PREFIX = "29d71dc54f34bc02"
+for name, exp in [("runner.py", "ce6ca873acd559c6"), ("report.py", "59caebb3094896f1")]:
     h = hashlib.sha256((ROOT / "vuln_hunter" / name).read_bytes()).hexdigest()
     check(f"T5-{4 + ['runner.py', 'report.py'].index(name)}", h.startswith(exp),
-          f"T5d: {name} SHA-256 prefix {exp} unchanged")
+          f"T5d: {name} SHA-256 prefix matches the authorised build "
+          f"{exp}... (runner.py was RE-PINNED by S2-a, S2-b 2B-2B and S2-b "
+          f"2B-2C; report.py unchanged)")
+# historical traceability: the pre-S2-a runner pin is retained and provably
+# distinct from the current one (never deleted, never overwritten).
+check("T5-05b",
+      HISTORICAL_RUNNER_SHA256_PREFIX != "ce6ca873acd559c6"
+      and len(HISTORICAL_RUNNER_SHA256_PREFIX) == 16
+      and all(c in "0123456789abcdef" for c in HISTORICAL_RUNNER_SHA256_PREFIX)
+      and not hashlib.sha256(
+          (ROOT / "vuln_hunter" / "runner.py").read_bytes()
+      ).hexdigest().startswith(HISTORICAL_RUNNER_SHA256_PREFIX),
+      "T5d2: pre-S2-a runner.py pin preserved as historical evidence and no "
+      "longer matches the file (real re-pin, not a no-op)")
 check("T5-06", AdapterResult("COMPLETED", True, "x", [dict(HTTP_RAW_1)]).findings[0]
       == HTTP_RAW_1,
       "T5e: AdapterResult construction with a legacy finding is unmodified behavior")

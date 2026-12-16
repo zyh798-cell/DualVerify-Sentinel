@@ -451,13 +451,28 @@ check("S1-G04", F.read_finding_record(nres.findings[0]).coverage.level
 # ==========================================================================
 # H. protection boundary (S1 must NOT touch S2/S3 or frozen artefacts)
 # ==========================================================================
+# Prior-generation pins retained below as HISTORICAL evidence (never deleted,
+# never overwritten). Each entry is a TUPLE of every earlier generation of that
+# file, oldest first; the live PROTECTED pin is the authorised current baseline.
+HISTORICAL_PROTECTED = {
+    "vuln_hunter/runner.py": (
+        "29d71dc54f34bc024bde13cc8ec5fcac2745fddeb676ad302aaa5320ebcd842c",
+        "319905744aca631495abf6a26ee46cd10e30b2c940783858a9c6d6ca1a41fc8b",
+        "d48b41fbf46b82f6f5ef4039c1633841d412aa2c286f29aa06f586a72a0bb71c",
+    ),
+    "vuln_hunter/journal.py": (
+        "d111ff77ca81982f37f5f1307d104bbfb46f8c8b03db772b6a876ea8d6e505b8",
+        "f74be4a5481d676a4b7f7967a3ddbb7b0ead8eab6e8094d13de594a65f7322d3",
+        "2453abc7675421cb448f6b0464222a1c4f41cad4f27f25d93ddecacc14436163",
+    ),
+}
 PROTECTED = {
     "vuln_hunter/runner.py":
-        "29d71dc54f34bc024bde13cc8ec5fcac2745fddeb676ad302aaa5320ebcd842c",
+        "ce6ca873acd559c6cf111cec3ce6f26795a6594ef1af82a3855b4e953dbfa1ac",
     "vuln_hunter/report.py":
         "59caebb3094896f1a6eb0e63de16b87d59c52a6512a77d2e0661a54e60761683",
     "vuln_hunter/journal.py":
-        "d111ff77ca81982f37f5f1307d104bbfb46f8c8b03db772b6a876ea8d6e505b8",
+        "b29812fd442930b2dbc8699884485b502d0648159dc69b2ede10278b187a1da9",
     "vuln_hunter/__main__.py":
         "704e58fc26d547a46f29f74156bc38947acfe91069beb0229ee3e224f49a1b58",
     "vuln_hunter/planner.py":
@@ -474,12 +489,35 @@ PROTECTED = {
 for rel, expected in PROTECTED.items():
     actual = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
     check(f"S1-H[{rel.split('/')[-1]}]", actual == expected,
-          f"{rel} byte-identical to the phase-3.2 baseline")
+          f"{rel} byte-identical to the authorised current baseline")
+
+# HISTORICAL_PROTECTED is NOT dead data. Each file's prior generations are
+# re-verified as a COMPLETE SET, separate from the live-pin check above:
+# every listed value must be a well-formed sha256 hex string, the tuple must
+# hold no duplicates and no extra entries, no historical value may equal the
+# CURRENT pin, and the live file must not match any historical value. This
+# proves the retained pins were neither deleted nor silently replaced by the
+# current one — a format/length/inequality check alone would not.
+for rel, olds in HISTORICAL_PROTECTED.items():
+    cur = PROTECTED[rel]
+    actual = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
+    check(f"S1-H[hist/{rel.split('/')[-1]}]",
+          isinstance(olds, tuple) and len(olds) >= 1
+          and len(set(olds)) == len(olds)
+          and all(isinstance(o, str) and len(o) == 64
+                  and all(c in "0123456789abcdef" for c in o) for o in olds)
+          and all(o != cur for o in olds)
+          and actual not in olds,
+          f"{rel}: {len(olds)} historical pin(s) preserved verbatim and "
+          f"complete (no deletion, no replacement), all distinct from the "
+          f"current pin")
 
 # ==========================================================================
 # I. real Runner -> Journal -> Report compatibility (NO S2/S3 source edits)
 # ==========================================================================
-from vuln_hunter.journal import EvidenceJournal, _canonical  # noqa: E402
+from vuln_hunter.journal import (  # noqa: E402
+    EvidenceJournal, _canonical, normalize_evidence_ref, verify)
+from vuln_hunter.findings import EvidenceRef as FEvidenceRef  # noqa: E402
 from vuln_hunter.runner import Executor  # noqa: E402
 from vuln_hunter.report import render_report  # noqa: E402
 
@@ -520,6 +558,99 @@ check("S1-I04", isinstance(reportI, str) and "lab match" in reportI
 check("S1-I05", F.canonical_journal({"a": 1}) == _canonical({"a": 1}),
       "canonical_journal is byte-identical to journal._canonical "
       "(the S2 two-phase evidence link can rely on it)")
+
+# ---- S2-a: EvidenceRef -> Journal minimal wiring ----------------------------
+jS2 = EvidenceJournal(tmpI / "s2a.jsonl")
+refS2 = F.EvidenceRef(state="PENDING",
+                      record_digest=F.digest_journal(dict(NU_RAW)),
+                      evidence_kind="observation", evidence_path=None)
+evS2 = jS2.append_evidence("step_end", refs=[refS2], id="s2-nuclei",
+                           status="COMPLETED")
+endS2 = [e for e in jS2.read_all() if e.get("event") == "step_end"][-1]
+check("S1-I06", evS2["evidence_refs"] == [refS2.to_dict()]
+      and endS2["evidence_refs"] == [refS2.to_dict()],
+      "step_end carries evidence_refs as exactly EvidenceRef.to_dict() "
+      "(survives the journal round-trip)")
+check("S1-I06b", F.canonical_journal(evS2["evidence_refs"])
+      == F.canonical_journal([refS2.to_dict()]),
+      "journalled evidence_refs are canonical_journal-byte-stable")
+
+# forward: a real Executor step_end now exposes the finding's evidence refs.
+# The EXPECTED reference is constructed independently of the flow under test
+# (fixed PENDING values + digest_journal over the known raw observation), so
+# this is not a self-referential comparison against the emitted payload.
+exI2 = Executor(polI, jI, tmpI / "ev", sleep_fn=lambda s: None)
+recI2 = exI2.run_step({"id": "s2-nuclei-2", "adapter": "nuclei",
+                       "target": "127.0.0.1:8080", "timeout": 5,
+                       "target_kind": "net"})
+ends2 = [e for e in jI.read_all() if e.get("event") == "step_end"
+         and e.get("id") == "s2-nuclei-2"]
+expected_ref = F.EvidenceRef(
+    state="PENDING",
+    record_digest=F.digest_journal(dict(NU_RAW)),
+    evidence_kind="observation", evidence_path=None).to_dict()
+check("S1-I07", bool(ends2) and ends2[-1]["evidence_refs"] == [expected_ref]
+      and len(ends2[-1]["evidence_refs"]) == 1
+      and ends2[-1]["evidence_refs"][0]["state"] == "PENDING",
+      "real Executor step_end attaches the expected PENDING evidence ref "
+      "(independent expectation, NOT derived from the emitted payload)")
+
+# backward compatibility: pre-S2 events without evidence_refs stay verifiable.
+# The fixture is built through the REAL append() path so the legacy record
+# carries a genuine seq/prev/h chain (a hand-written record without those keys
+# tripped the fail-closed constructor). append() does NOT add the
+# evidence_refs key, which is exactly what makes this a pre-S2 event.
+legacy_dir = Path(tempfile.mkdtemp(prefix="dvs-s2a-legacy-"))
+lp = legacy_dir / "journal.jsonl"
+seed = EvidenceJournal(lp)
+seed.append("step_end", id="old")
+okL, badL, detailL = verify(lp)
+old_rec = json.loads(lp.read_text(encoding="utf-8").splitlines()[0])
+jLegacy = EvidenceJournal(lp)
+evL = jLegacy.append_evidence("step_end", refs=[], id="new")
+okL2, badL2, detailL2 = jLegacy.verify()
+check("S1-I07b", okL and badL is None and "chain OK" in detailL
+      and "evidence_refs" not in old_rec["rec"]
+      and okL2 and badL2 is None and evL["evidence_refs"] == [],
+      "pre-S2 events lacking evidence_refs still verify; new evidence "
+      "events continue the chain over the legacy record")
+
+# reverse: a malformed reference must never enter the chain silently.
+# Both the EvidenceRef path and the serialised-dict path are validated by the
+# SAME structural rules, so a hand-written dict cannot bypass the contract.
+malformed_ok = True
+for bad_ref in (42, "not-a-ref", [1, 2], object(),
+                # dict missing required fields
+                {"state": "PENDING"},
+                # dict with an undeclared extra key
+                {**refS2.to_dict(), "extra": 1},
+                # wrong field types
+                {**refS2.to_dict(), "state": 7},
+                {**refS2.to_dict(), "journal_seq": "0"},
+                {**refS2.to_dict(), "record_digest": 123}):
+    try:
+        normalize_evidence_ref(bad_ref)
+        malformed_ok = False
+    except TypeError:
+        pass
+check("S1-I07c", malformed_ok,
+      "reverse: malformed evidence refs are rejected fail-closed "
+      "(never journalled)")
+
+# unified validation: a legal serialised dict is accepted and byte-identical
+# to the EvidenceRef's own to_dict(); a non-JSON value inside a dict is caught.
+legal_dict = refS2.to_dict()
+check("S1-I07d", normalize_evidence_ref(legal_dict) == refS2.to_dict()
+      and normalize_evidence_ref(refS2) == legal_dict,
+      "unified: serialised dict and EvidenceRef validate by the same rules")
+nonjson_ok = True
+try:
+    normalize_evidence_ref({**refS2.to_dict(), "failure_reason": object()})
+    nonjson_ok = False
+except TypeError:
+    pass
+check("S1-I07e", nonjson_ok,
+      "reverse: non-JSON field value inside a dict is rejected")
 
 print("-" * 78)
 print(f"S1 / P0-2 CONTRACT ACCEPTANCE: "
