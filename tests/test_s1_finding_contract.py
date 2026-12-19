@@ -22,6 +22,13 @@ from unittest import mock
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from _pin_canonical import (  # noqa: E402
+    canonical_digest,
+    canonical_protected_bytes,
+    raw_digest,
+)
+
 from vuln_hunter import adapters as A  # noqa: E402
 from vuln_hunter import findings as F  # noqa: E402
 from vuln_hunter.adapters_ext.gitleaks import GitleaksAdapter  # noqa: E402
@@ -454,6 +461,9 @@ check("S1-G04", F.read_finding_record(nres.findings[0]).coverage.level
 # Prior-generation pins retained below as HISTORICAL evidence (never deleted,
 # never overwritten). Each entry is a TUPLE of every earlier generation of that
 # file, oldest first; the live PROTECTED pin is the authorised current baseline.
+# H-2 (V2P-G1): legacy raw-byte digests; anti-rollback membership uses
+# raw_digest. Canonical recompute with generation->commit mapping is V2P-H1.
+# Do not rewrite or reorder these tuples.
 HISTORICAL_PROTECTED = {
     "vuln_hunter/runner.py": (
         "29d71dc54f34bc024bde13cc8ec5fcac2745fddeb676ad302aaa5320ebcd842c",
@@ -474,13 +484,13 @@ HISTORICAL_PROTECTED = {
 }
 PROTECTED = {
     "vuln_hunter/runner.py":
-        "cf9945ffcf94262eb667848784c94553de9c665e265f5695d0a9732b9c29a71d",
+        "67560b5f4e9242dbab291ab3f48b1482a7dfdd0e957235c52dda0ffca2e0b4c6",
     "vuln_hunter/report.py":
         "59caebb3094896f1a6eb0e63de16b87d59c52a6512a77d2e0661a54e60761683",
     "vuln_hunter/journal.py":
         "b29812fd442930b2dbc8699884485b502d0648159dc69b2ede10278b187a1da9",
     "vuln_hunter/__main__.py":
-        "7af52b729ca39cef6a3bfb00ade0d01db61c8324fe38b1684808a87715534283",
+        "fee55a2b774f221a437153d243ecfc455ff499c7f24c2091a654995815392a18",
     "vuln_hunter/planner.py":
         "251f760ab1cc920d4bf1097e5a9ac71839323bda765b7b17b0d54dbdaeddb05f",
     "vuln_hunter/adapters_ext/semgrep.py":
@@ -490,12 +500,13 @@ PROTECTED = {
     "tests/test_d2d1_proccleanup.py":
         "1cd2b9483c4869c4fbad4ecadeafaad8b67a1396b69d8694bb62852a2c194c13",
     "tests/test_d2d0_d2d4.py":
-        "840046857997917bec2dd542c7af6819261001af42bce5a6aa14684bf668aaf9",
+        "24931e8813ba4556f35073a0ae6a338af271ce95b6693c056a65b12479e7456f",
 }
 for rel, expected in PROTECTED.items():
-    actual = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
+    actual = canonical_digest(rel, (ROOT / rel).read_bytes())
     check(f"S1-H[{rel.split('/')[-1]}]", actual == expected,
-          f"{rel} byte-identical to the authorised current baseline")
+          f"{rel} byte-identical to the authorised current baseline "
+          f"in canonical (EOL-normalised) form")
 
 # HISTORICAL_PROTECTED is NOT dead data. Each file's prior generations are
 # re-verified as a COMPLETE SET, separate from the live-pin check above:
@@ -504,9 +515,12 @@ for rel, expected in PROTECTED.items():
 # CURRENT pin, and the live file must not match any historical value. This
 # proves the retained pins were neither deleted nor silently replaced by the
 # current one — a format/length/inequality check alone would not.
+# H-2: `cur` is a canonical (EOL-normalised) digest while `olds` are legacy
+# raw-byte digests - the cross-caliber inequality below is expected; the
+# same-caliber generation verification is deferred to V2P-H1.
 for rel, olds in HISTORICAL_PROTECTED.items():
     cur = PROTECTED[rel]
-    actual = hashlib.sha256((ROOT / rel).read_bytes()).hexdigest()
+    actual = raw_digest((ROOT / rel).read_bytes())
     check(f"S1-H[hist/{rel.split('/')[-1]}]",
           isinstance(olds, tuple) and len(olds) >= 1
           and len(set(olds)) == len(olds)
@@ -657,6 +671,49 @@ except TypeError:
     pass
 check("S1-I07e", nonjson_ok,
       "reverse: non-JSON field value inside a dict is rejected")
+
+# ==========================================================================
+# J. EOL-canonical pin equivalence (V2P-G2-B)
+# ==========================================================================
+# PROTECTED pins are recorded over the CANONICAL byte form (CRLF -> LF for
+# .py only; a lone CR is never treated as a line terminator). The checks
+# below prove the canonicalisation is lossless for line endings and still
+# sensitive to real content changes.
+_lf_sample = b"x = 1\ny = 2\n"
+_crlf_sample = b"x = 1\r\ny = 2\r\n"
+check("T-PIN-EOL-01",
+      canonical_digest("sample.py", _lf_sample)
+      == canonical_digest("sample.py", _crlf_sample),
+      "LF and CRLF renderings of the same .py content share one "
+      "canonical digest")
+check("T-PIN-EOL-02",
+      canonical_protected_bytes("sample.py", b"x\r\ny\r") == b"x\ny\r",
+      "only CRLF is normalised; a lone CR is left untouched")
+check("T-PIN-EOL-03",
+      canonical_protected_bytes("sample.bin", b"a\r\nb") == b"a\r\nb"
+      and canonical_digest("sample.bin", b"a\r\nb") == raw_digest(b"a\r\nb"),
+      "a non-.py suffix keeps its raw bytes verbatim (CRLF preserved)")
+_runner_bytes = (ROOT / "vuln_hunter" / "runner.py").read_bytes()
+_eq_at = _runner_bytes.find(b"=")
+assert _eq_at > 0
+_runner_mutated = (_runner_bytes[:_eq_at] + b"#"
+                  + _runner_bytes[_eq_at + 1:])
+check("T-PIN-EOL-04",
+      canonical_digest("runner.py", _runner_bytes)
+      != canonical_digest("runner.py", _runner_mutated),
+      "a single changed code byte still changes the canonical digest")
+_eol_forms_ok = True
+for _rel, _expected in PROTECTED.items():
+    _raw = (ROOT / _rel).read_bytes()
+    _lf_form = _raw.replace(b"\r\n", b"\n")
+    _crlf_form = _lf_form.replace(b"\n", b"\r\n")
+    if canonical_digest(_rel, _lf_form) != _expected:
+        _eol_forms_ok = False
+    if canonical_digest(_rel, _crlf_form) != _expected:
+        _eol_forms_ok = False
+check("T-PIN-EOL-05", _eol_forms_ok,
+      "every PROTECTED pin is reproduced from both the LF and the CRLF "
+      "rendering of the on-disk bytes (nothing written to disk)")
 
 print("-" * 78)
 print(f"S1 / P0-2 CONTRACT ACCEPTANCE: "
