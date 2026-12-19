@@ -12,3 +12,25 @@ dist/
 build/
 docs/V2P-*-REPORT-*.md
 docs/V2P-G1-*.md
+
+# Local backups / archives / build output
+/DVS-BRAND-DRAFT-*/
+/DVS-C5-P2-BACKUP-*/
+/DVS-V1-ARCHIVE/
+/DVS-V1-WORKSPACE-BACKUP-*/
+/DVS-V2-PRE-MIGRATION-BACKUP-*/
+/dualverify_sentinel-*/
+
+# Local management / migration records
+/DVS-SPECIFICATIONS/
+/DVS-V1-MANAGEMENT/
+/DVS-V2-WORKSPACE-MIGRATION-REPORT.md
+
+# Internal phase docs (originals; published versions are *.redacted.md)
+/docs/D2-D-1-F1-v7-acceptance.md
+/docs/d2-d-readonly-assessment.md
+/docs/DVS-*
+/docs/S2A-*
+/docs/S2B-*
+/docs/V1-*
+/docs/V2P-D0-*
