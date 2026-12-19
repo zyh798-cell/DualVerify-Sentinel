@@ -416,7 +416,7 @@ check("T5-01", "from .findings import (" in src
       and "_FINDING_PROFILES" in src,
       "T5a: adapters.py binds the unified Finding contract at the "
       "production execute() boundary (S1 / D-11 3.3)")
-check("T5-01b", HISTORICAL_ADAPTERS_SHA256 != adapter_hash,
+check("T5-01b", adapter_hash not in HISTORICAL_ADAPTERS_SHA256,
       "T5a2: pre-S1 frozen hash retained as historical evidence; the "
       "authorised S1 change is real, not a no-op")
 check("T5-02", 'class AdapterResult:' in src and '"type": "http_service"' in src
