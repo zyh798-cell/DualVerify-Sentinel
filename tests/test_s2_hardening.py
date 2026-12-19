@@ -195,7 +195,9 @@ with tempfile.TemporaryDirectory() as td:
           f"ticket with empty/missing mode -> {r.status}")
 
     t_ok = p_safe.issue_ticket("127.0.0.1:9", "http_probe")
-    r = probe.execute(t_ok, policy=p_safe, timeout=5, log=io.StringIO())
+    r = probe.execute(t_ok, policy=p_safe, timeout=5, log=io.StringIO(),
+                      step={"id": "s2-10", "adapter": "http_probe",
+                            "target": "127.0.0.1:9", "timeout": 5})
     check("S2-10", r.status in ("COMPLETED", "FAILED"),
           f"mode-consistent ticket still passes gate (status={r.status})")
 

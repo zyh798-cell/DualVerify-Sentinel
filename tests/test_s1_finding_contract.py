@@ -120,8 +120,8 @@ def run_production(adapter_cls, adapter_id, target, raws, meta, step,
     return inst.execute(ticket, policy=pol, timeout=5, log=NullLog(), step=step)
 
 
-def net_step(sid, target):
-    return {"id": sid, "adapter": "nuclei", "target": target,
+def net_step(sid, target, adapter="nuclei"):
+    return {"id": sid, "adapter": adapter, "target": target,
             "target_kind": "net"}
 
 
@@ -225,23 +225,27 @@ check("S1-B15", raises_fe(lambda: F.parse_finding_record(p4)),
 # ==========================================================================
 # C. REAL production path: five adapters bound through ToolAdapter.execute()
 # ==========================================================================
+S1_FS = tempfile.mkdtemp(prefix="dvs-s1-fs-")
+S1_FS_RULES = str(Path(S1_FS) / "rules.yml")
+Path(S1_FS_RULES).write_text("rules: []\n", encoding="utf-8")
 CASES = [
     ("http_probe", A.HTTPProbeAdapter, "127.0.0.1:8080", [HP_RAW],
-     {"env_policy": "direct"}, net_step("s1-probe", "127.0.0.1:8080"), "net", "raw"),
+     {"env_policy": "direct"}, net_step("s1-probe", "127.0.0.1:8080", "http_probe"), "net", "raw"),
     ("nuclei", A.NucleiAdapter, "127.0.0.1:8080", [NU_RAW],
      {"output_valid": True}, net_step("s2-nuclei", "127.0.0.1:8080"), "net", "raw"),
-    ("bandit", A.BanditAdapter, "lab", [BA_RAW],
+    ("bandit", A.BanditAdapter, S1_FS, [BA_RAW],
      {"results_array_valid": True, "results_seen": 1,
       "errors_array_valid": True, "errors_seen": 0},
-     fs_step("s3-bandit", "lab", "bandit"), "fs_path", "raw"),
-    ("gitleaks", GitleaksAdapter, "lab", [GL_V1],
+     fs_step("s3-bandit", S1_FS, "bandit"), "fs_path", "raw"),
+    ("gitleaks", GitleaksAdapter, S1_FS, [GL_V1],
      {"records_seen": 1, "records_skipped": 0},
-     fs_step("s4-gitleaks", "lab", "gitleaks"), "fs_path", "v1"),
-    ("semgrep", SemgrepAdapter, "lab", [SG_V1],
+     fs_step("s4-gitleaks", S1_FS, "gitleaks"), "fs_path", "v1"),
+    ("semgrep", SemgrepAdapter, S1_FS, [SG_V1],
      {"completeness": "COMPLETE", "records_seen": 1, "records_used": 1,
       "records_skipped": 0, "errors_seen": 0, "paths_skipped": 0,
       "completeness_reasons": []},
-     fs_step("s5-semgrep", "lab", "semgrep"), "fs_path", "v1"),
+     dict(fs_step("s5-semgrep", S1_FS, "semgrep"), semgrep_rules=S1_FS_RULES),
+     "fs_path", "v1"),
 ]
 BOUND = {}
 for aid, cls, target, raws, meta, step, kind, mode in CASES:
@@ -365,11 +369,12 @@ check("S1-E08", BOUND["http_probe"][2].execution.status == "COMPLETED"
 
 # semgrep PARTIAL -> PARTIAL
 sg_partial = run_production(
-    SemgrepAdapter, "semgrep", "lab", [SG_V1],
+    SemgrepAdapter, "semgrep", S1_FS, [SG_V1],
     {"completeness": "PARTIAL", "records_seen": 1, "records_used": 1,
      "records_skipped": 0, "errors_seen": 0, "paths_skipped": 1,
      "completeness_reasons": ["explained skipped paths"]},
-    fs_step("s5-semgrep", "lab", "semgrep"), target_kind="fs_path")
+    dict(fs_step("s5-semgrep", S1_FS, "semgrep"), semgrep_rules=S1_FS_RULES),
+    target_kind="fs_path")
 check("S1-E09", F.read_finding_record(sg_partial.findings[0]).coverage.level
       == "PARTIAL",
       "semgrep PARTIAL completeness maps to PARTIAL coverage")

@@ -22,6 +22,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from .policy import RunTicket
+from .pre_tool_verify import PreToolRefusal, verify_pre_call
 # S1 / P0-2 (D-11 phase 3.3): the unified Finding contract is now a FIRST
 # CLASS production dependency, not an unused helper. This import is the
 # deliberate, audited replacement of the historical "adapters.py must not
@@ -454,6 +455,10 @@ class ToolAdapter:
         werr = policy.window_ok()
         if werr:
             return AdapterResult("ABORTED", False, f"authorization window: {werr}")
+        try:
+            verify_pre_call(step=step or {}, adapter=self, policy=policy, ticket=ticket)
+        except PreToolRefusal as exc:
+            return AdapterResult("REFUSED", False, str(exc))
         # S1 / P0-2: bind the unified Finding contract at the ONE production
         # boundary the Runner actually calls. Every REFUSED/ABORTED guard
         # above returns before this point, so no unauthorised execution can

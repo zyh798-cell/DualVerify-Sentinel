@@ -516,9 +516,10 @@ try:
                         step=s5_step(str(Path.home())))
 finally:
     restore()
-check("D-07", res_d07.status == "FAILED" and fake_d07.calls == [],
-      "even with a valid ticket the adapter refuses to scan the home "
-      "directory (defense in depth, no spawn)")
+check("D-07", res_d07.status == "REFUSED"
+      and "fs_target_invalid" in res_d07.detail and fake_d07.calls == [],
+      "even with a valid ticket the pre-tool verifier refuses to scan "
+      "the home directory (fs_target_invalid, defense in depth, no spawn)")
 observe("D-07", result_texts(res_d07) + [log_d07.getvalue()])
 
 # D-08 rules-source enforcement BEHIND a valid ticket (no registry fallback)
@@ -533,10 +534,10 @@ try:
                               "timeout": 30})
 finally:
     restore()
-check("D-08", res_d08.status == "FAILED" and "rules" in res_d08.detail
-      and fake_d08.calls == [],
-      "a valid ticket WITHOUT a rules source -> FAILED with no spawn: the "
-      "adapter never falls back to the registry/auto config (no network)")
+check("D-08", res_d08.status == "REFUSED" and "args_invalid" in res_d08.detail
+      and "semgrep_rules" in res_d08.detail and fake_d08.calls == [],
+      "a valid ticket WITHOUT a rules source -> REFUSED at the pre-tool "
+      "verifier with no spawn: no registry/auto-config fallback (no network)")
 observe("D-08", result_texts(res_d08) + [log_d08.getvalue()])
 
 # D-09 cancellation through the Executor

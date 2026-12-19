@@ -417,8 +417,9 @@ check("G2-KNOWN-LIMIT", FAKE_BARE_SECRET in g2,
 HISTORICAL_ADAPTERS_SHA256 = (
     "65ece047b13784e0efbf00bd71166279734ea150a90ec56db5830bd551098f59",
     "456f1097cf0a51d955b12cdcd7cb084cfda45148bcb355176ee271133e40040e",
+    "95d538c7bf51896c003fb07b3828c39d93b156921562d03439b617d1bb86b814",
 )
-S1_ADAPTERS_SHA256_PREFIX = "95d538c7bf51896c"
+S1_ADAPTERS_SHA256_PREFIX = "b4e253f24eca9f29"
 src = (ROOT / "vuln_hunter" / "adapters.py").read_text(encoding="utf-8")
 adapter_path = ROOT / "vuln_hunter" / "adapters.py"
 adapter_bytes = adapter_path.read_bytes()

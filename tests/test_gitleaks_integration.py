@@ -441,9 +441,10 @@ try:
                         step=s4_step(str(Path.home())))
 finally:
     restore()
-check("D-07", res_d07.status == "FAILED" and fake_d07.calls == [],
-      "even with a valid ticket the adapter refuses to scan the home "
-      "directory (defense in depth, no spawn)")
+check("D-07", res_d07.status == "REFUSED"
+      and "fs_target_invalid" in res_d07.detail and fake_d07.calls == [],
+      "even with a valid ticket the pre-tool verifier refuses to scan "
+      "the home directory (fs_target_invalid, defense in depth, no spawn)")
 observe("D-07", result_texts(res_d07) + [log_d07.getvalue()])
 
 # D-08 cancellation through the Executor
