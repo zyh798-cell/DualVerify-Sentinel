@@ -10,3 +10,5 @@ evidence/
 *.egg-info/
 dist/
 build/
+docs/V2P-*-REPORT-*.md
+docs/V2P-G1-*.md
