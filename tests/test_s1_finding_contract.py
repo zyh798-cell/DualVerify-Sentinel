@@ -9,8 +9,10 @@ coverage precedence, execution-diagnostic separation, Bandit fail-closed
 behaviour and the untouched protection boundary. Runner/Journal/consumer
 wiring (S2/S3), cross-tool correlation (S4) and OSV (S5) are NOT in scope.
 """
+import atexit
 import hashlib
 import json
+import shutil
 import sys
 import tempfile
 import urllib.error
@@ -226,6 +228,7 @@ check("S1-B15", raises_fe(lambda: F.parse_finding_record(p4)),
 # C. REAL production path: five adapters bound through ToolAdapter.execute()
 # ==========================================================================
 S1_FS = tempfile.mkdtemp(prefix="dvs-s1-fs-")
+atexit.register(shutil.rmtree, S1_FS, ignore_errors=True)
 S1_FS_RULES = str(Path(S1_FS) / "rules.yml")
 Path(S1_FS_RULES).write_text("rules: []\n", encoding="utf-8")
 CASES = [
