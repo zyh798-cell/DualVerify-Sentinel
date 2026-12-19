@@ -17,10 +17,12 @@ Design notes:
 import hashlib
 import json
 from dataclasses import dataclass, field
+from pathlib import Path
 from urllib.parse import urlparse
 
 from . import gate
 from .journal import utcnow as _utcnow
+from .risk_adaptive import RiskAssessment, assess_risk, parse_config
 
 MODES = {
     "passive": "R0",
@@ -109,6 +111,54 @@ class PolicyEngine:
         self.scope = scope
         self.mode = mode
         self.risk = MODES[mode]
+        self._risk_adaptive_config = parse_config(scope, hostport)
+
+    def risk_adaptive_enabled(self) -> bool:
+        return self._risk_adaptive_config is not None
+
+    def _target_sensitive(self, target, target_kind: str) -> bool:
+        if not self.risk_adaptive_enabled():
+            return False
+        config = self._risk_adaptive_config
+        if target_kind == "net":
+            hp = hostport(target)
+            if hp is None:
+                return True
+            host, port = hp
+            return any(entry_matches(entry, host, port)
+                       for entry in config.sensitive_targets)
+        if target_kind == "fs_path":
+            if not config.sensitive_paths:
+                return False
+            try:
+                target_path = Path(target).resolve(strict=False)
+                return any(target_path == root or root in target_path.parents
+                           for root in config.sensitive_paths)
+            except (OSError, ValueError):
+                return True
+        return True
+
+    def risk_assessment(self, *, target, target_kind, adapter_id,
+                        adapter_risk, prior_results) -> RiskAssessment | None:
+        if not self.risk_adaptive_enabled():
+            return None
+        return assess_risk(
+            base_risk=adapter_risk,
+            adapter_id=adapter_id,
+            target_sensitive=self._target_sensitive(target, target_kind),
+            config=self._risk_adaptive_config,
+            prior_results=prior_results,
+        )
+
+    def risk_requirement_error(self, assessment: RiskAssessment) -> str | None:
+        if RISK_ORDER[assessment.effective_risk] > RISK_ORDER[self.risk]:
+            return (f"effective risk {assessment.effective_risk} exceeds mode "
+                    f"ceiling {self.risk}")
+        if RISK_ORDER[assessment.effective_risk] >= 3:
+            ack_err = self.ack_error()
+            if ack_err:
+                return f"risk-adaptive acknowledgement: {ack_err}"
+        return None
 
     # ---- mode-level acknowledgement -------------------------------------
     def ack_error(self) -> str | None:
@@ -167,7 +217,8 @@ class PolicyEngine:
         return hashlib.sha256(payload.encode("utf-8")).hexdigest()
 
     def issue_ticket(self, target: str, adapter_id: str,
-                     target_kind: str = "net") -> "RunTicket":
+                     target_kind: str = "net", *, step=None,
+                     adapter_risk=None, prior_results=None) -> "RunTicket":
         """Issue a RunTicket after target-authorization and window checks.
 
         target_kind="fs_path" targets are local read-only paths and skip ONLY
@@ -179,6 +230,24 @@ class PolicyEngine:
         if not adapter_id or not str(adapter_id).strip():
             raise PolicyRefusal("issue_ticket: adapter_id is required",
                                 reason_code="adapter_empty")
+        adaptive_assessment = None
+        if self.risk_adaptive_enabled():
+            if step is None or adapter_risk is None or prior_results is None:
+                raise PolicyRefusal(
+                    "risk_adaptive requires step/prior_results context",
+                    reason_code="risk_ceiling")
+            if (isinstance(step, dict) and
+                    (step.get("target") != target or
+                     step.get("adapter") != adapter_id)):
+                raise PolicyRefusal(
+                    "risk_adaptive step context mismatch",
+                    reason_code="risk_ceiling")
+            adaptive_assessment = self.risk_assessment(
+                target=target, target_kind=target_kind, adapter_id=adapter_id,
+                adapter_risk=adapter_risk, prior_results=prior_results)
+            adaptive_err = self.risk_requirement_error(adaptive_assessment)
+            if adaptive_err:
+                raise PolicyRefusal(adaptive_err, reason_code="risk_ceiling")
         if target_kind != "fs_path":
             terr = self.target_allowed(target)
             if terr:
@@ -186,9 +255,13 @@ class PolicyEngine:
         werr = self.window_ok()
         if werr:
             raise PolicyRefusal(werr, reason_code="window_expired")
-        aerr = self.ack_error()
-        if aerr:
-            raise PolicyRefusal(aerr, reason_code="ack_error")
+        # risk_requirement_error already checked acknowledgement for adaptive
+        # R3+ assessments; retain the legacy check for all other paths.
+        if (adaptive_assessment is None or
+                RISK_ORDER[adaptive_assessment.effective_risk] < 3):
+            aerr = self.ack_error()
+            if aerr:
+                raise PolicyRefusal(aerr, reason_code="ack_error")
         # window end for the ticket record (best-effort parse; window_ok
         # already passed, so the window string is well-formed)
         window_end = None

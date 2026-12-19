@@ -6,7 +6,9 @@ Also contains two reliability checks:
 
 Run:  python tests/test_decision.py
 """
+import atexit
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -101,10 +103,12 @@ PLAN_FULL = [
     {"id": "s1", "adapter": "de_ok", "target": "127.0.0.1:8080", "timeout": 5},
     {"id": "s2", "adapter": "de_ok", "target": "127.0.0.1:8080", "timeout": 5, "deps": ["s1"]},
 ]
+_de_static_dir = tempfile.mkdtemp(prefix="dvs-de-static-")
+atexit.register(shutil.rmtree, _de_static_dir, ignore_errors=True)
 PLAN_DYNAMIC = [
     {"id": "s1", "adapter": "de_ok", "target": "127.0.0.1:8080", "timeout": 5},
     {"id": "s2dyn", "adapter": "de_timeout", "target": "127.0.0.1:8080", "timeout": 5, "deps": ["s1"]},
-    {"id": "s3static", "adapter": "de_ok", "target": "some/dir", "timeout": 5, "target_kind": "fs_path"},
+    {"id": "s3static", "adapter": "de_ok", "target": _de_static_dir, "timeout": 5, "target_kind": "fs_path"},
 ]
 
 

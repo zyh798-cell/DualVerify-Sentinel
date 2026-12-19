@@ -475,6 +475,7 @@ HISTORICAL_PROTECTED = {
         "29d71dc54f34bc024bde13cc8ec5fcac2745fddeb676ad302aaa5320ebcd842c",
         "ce6ca873acd559c6cf111cec3ce6f26795a6594ef1af82a3855b4e953dbfa1ac",
         "076420ac4f702e5aa7b48fd876b201c3c14914d1b48bfca637576a9368102bd5",
+        "67560b5f4e9242dbab291ab3f48b1482a7dfdd0e957235c52dda0ffca2e0b4c6",
     ),
     "vuln_hunter/__main__.py": (
         "f7c26dcc996108c230f91ca1c3942dd76c8a39c2de980c6716d0c8364c79226a",
@@ -501,7 +502,7 @@ UNVERIFIED_HISTORICAL_RAW = {
 }
 PROTECTED = {
     "vuln_hunter/runner.py":
-        "67560b5f4e9242dbab291ab3f48b1482a7dfdd0e957235c52dda0ffca2e0b4c6",
+        "1d7eaf3a41a0eb5a61f8a5ef14acf596b36abfc9d1f892965ecfe74da38da3ed",
     "vuln_hunter/report.py":
         "59caebb3094896f1a6eb0e63de16b87d59c52a6512a77d2e0661a54e60761683",
     "vuln_hunter/journal.py":
@@ -750,7 +751,7 @@ check("T-PIN-EOL-05", _eol_forms_ok,
 _hist_vals = [v for tup in HISTORICAL_PROTECTED.values() for v in tup]
 _unver_vals = [v for tup in UNVERIFIED_HISTORICAL_RAW.values() for v in tup]
 check("T-PIN-HIST-01",
-      len(HISTORICAL_PROTECTED["vuln_hunter/runner.py"]) == 3
+      len(HISTORICAL_PROTECTED["vuln_hunter/runner.py"]) == 4
       and len(HISTORICAL_PROTECTED["vuln_hunter/__main__.py"]) == 2
       and len(HISTORICAL_PROTECTED["vuln_hunter/journal.py"]) == 1
       and len(UNVERIFIED_HISTORICAL_RAW["vuln_hunter/runner.py"]) == 3
@@ -759,7 +760,7 @@ check("T-PIN-HIST-01",
       and all(len(v) == 64 and all(c in "0123456789abcdef" for c in v)
               for v in _hist_vals + _unver_vals),
       "canonical and unverified historical sets are disjoint, all 64-hex, "
-      "with exact counts 3/2/1 and 3/2")
+      "with exact counts 4/2/1 and 3/2")
 _hist_ne_current = True
 for _rel, _olds in HISTORICAL_PROTECTED.items():
     _cur = canonical_digest(_rel, (ROOT / _rel).read_bytes())

@@ -440,13 +440,16 @@ check("T5-03", adapter_canonical.startswith(S1_ADAPTERS_SHA256_PREFIX),
       f"{S1_ADAPTERS_SHA256_PREFIX}... (historical "
       f"{HISTORICAL_ADAPTERS_SHA256[0][:16]}... preserved)")
 HISTORICAL_RUNNER_SHA256_PREFIX = "29d71dc54f34bc02"
-for name, exp in [("runner.py", "67560b5f4e9242db"), ("report.py", "59caebb3094896f1")]:
+# V2R-E0: the pre-V2R runner pin remains retained as historical evidence only;
+# the current T5-4 assertion below pins the V2R runner generation.
+HISTORICAL_RUNNER_V2R_PREFIX = "67560b5f4e9242db"
+for name, exp in [("runner.py", "1d7eaf3a41a0eb5a"), ("report.py", "59caebb3094896f1")]:
     h = canonical_digest(ROOT / "vuln_hunter" / name,
                       (ROOT / "vuln_hunter" / name).read_bytes())
     check(f"T5-{4 + ['runner.py', 'report.py'].index(name)}", h.startswith(exp),
           f"T5d: {name} SHA-256 prefix matches the authorised build "
           f"{exp}... (runner.py was RE-PINNED by S2-a, S2-b 2B-2B and S2-b "
-          f"2B-2C; report.py unchanged)")
+          f"2B-2C, then V2R-E0; report.py unchanged)")
 # historical traceability: the pre-S2-a runner pin is retained and provably
 # distinct from the current one (never deleted, never overwritten).
 # H-1B: the non-matching check is same-caliber (canonical); the prefix is

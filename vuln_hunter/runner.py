@@ -248,15 +248,35 @@ class Executor:
                                     rec["status"] = "REFUSED"
                                     rec["reason"] = terr
                                     self._action_started(step, "not_evaluated")
-                                else:
-                                    perr = adapter.preflight()
-                                    if perr:
-                                        rec["status"] = "SKIPPED"
-                                        rec["reason"] = f"preflight: {perr}"
-                                        self._action_started(step, "not_evaluated")
-                                    else:
-                                        rec.update(self._attempt_loop(step, adapter))
-                            else:
+                            if rec["status"] == "PLANNED" and self.policy.risk_adaptive_enabled():
+                                assessment = self.policy.risk_assessment(
+                                    target=step["target"],
+                                    target_kind=step.get("target_kind", "net"),
+                                    adapter_id=adapter.id,
+                                    adapter_risk=adapter.risk,
+                                    prior_results=self.results,
+                                )
+                                risk_err = self.policy.risk_requirement_error(assessment)
+                                self.journal.append(
+                                    "risk_decision",
+                                    step_id=step["id"], adapter=adapter.id,
+                                    adapter_risk=adapter.risk,
+                                    capability=assessment.capability,
+                                    target_kind=step.get("target_kind", "net"),
+                                    sensitive=assessment.target_sensitive,
+                                    evidence_triggered=assessment.evidence_triggered,
+                                    max_evidence_severity=assessment.max_evidence_severity,
+                                    base_risk=assessment.base_risk,
+                                    effective_risk=assessment.effective_risk,
+                                    factors=list(assessment.factors),
+                                    mode=self.policy.mode, risk_ceiling=self.policy.risk,
+                                    allowed=risk_err is None, reason=risk_err or "",
+                                )
+                                if risk_err:
+                                    rec["status"] = "REFUSED"
+                                    rec["reason"] = f"risk_adaptive: {risk_err}"
+                                    self._action_started(step, "not_evaluated")
+                            if rec["status"] == "PLANNED":
                                 perr = adapter.preflight()
                                 if perr:
                                     rec["status"] = "SKIPPED"
@@ -334,6 +354,8 @@ class Executor:
                     ticket = self.policy.issue_ticket(
                         step["target"], adapter.id,
                         target_kind=step.get("target_kind", "net"),
+                        step=step, adapter_risk=adapter.risk,
+                        prior_results=self.results,
                     )
                 except PolicyRefusal as exc:
                     log.write(f"[gate] ticket refused: {exc}\n")

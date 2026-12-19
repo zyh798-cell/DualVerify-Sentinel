@@ -6,7 +6,9 @@ separately by the closed-loop run against the local lab (see TEST-RECORD).
 
 Run:  python tests/test_engine.py
 """
+import atexit
 import json
+import shutil
 import sys
 import tempfile
 from datetime import datetime, timedelta, timezone
@@ -212,9 +214,11 @@ with tempfile.TemporaryDirectory() as td:
 
     # ---- TE-16 fs_path target skips net scope check only ------------------
     ex = make_executor(base_scope(), "safe_scan", None)
-    ex.run_step({"id": "s1", "adapter": "fake_ok", "target": "some/local/dir", "timeout": 5, "target_kind": "fs_path"})
+    te16a_dir = tempfile.mkdtemp(prefix="dvs-te16a-")
+    atexit.register(shutil.rmtree, te16a_dir, ignore_errors=True)
+    ex.run_step({"id": "s1", "adapter": "fake_ok", "target": te16a_dir, "timeout": 5, "target_kind": "fs_path"})
     check("TE-16a", ex.results["s1"]["status"] == "COMPLETED", "fs_path target not blocked by net scope")
-    ex.run_step({"id": "s2", "adapter": "fake_ok", "target": "some/local/dir", "timeout": 5})
+    ex.run_step({"id": "s2", "adapter": "fake_ok", "target": te16a_dir, "timeout": 5})
     check("TE-16b", ex.results["s2"]["status"] == "REFUSED", "same target as net IS refused (no blanket exemption)")
 
     # ---- TE-15 planner shapes ---------------------------------------------

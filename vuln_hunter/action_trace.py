@@ -63,7 +63,7 @@ _ERROR_TYPES = frozenset({
 })
 _REASON_CODES = frozenset({
     None, "adapter_empty", "target_not_allowed", "window_expired",
-    "ack_error", "ticket_error",
+    "ack_error", "ticket_error", "risk_ceiling",
 })
 
 # Key-name sensitivity table (design §6.2).  Compared after normalisation
