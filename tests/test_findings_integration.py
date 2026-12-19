@@ -408,7 +408,7 @@ check("G2-KNOWN-LIMIT", FAKE_BARE_SECRET in g2,
 # ==========================================================================
 HISTORICAL_ADAPTERS_SHA256 = (
     "65ece047b13784e0efbf00bd71166279734ea150a90ec56db5830bd551098f59")
-S1_ADAPTERS_SHA256_PREFIX = "456f1097cf0a51d95"
+S1_ADAPTERS_SHA256_PREFIX = "263b35b83d383a24"
 src = (ROOT / "vuln_hunter" / "adapters.py").read_text(encoding="utf-8")
 adapter_hash = hashlib.sha256((ROOT / "vuln_hunter" / "adapters.py").read_bytes()).hexdigest()
 check("T5-01", "from .findings import (" in src
@@ -427,7 +427,7 @@ check("T5-03", adapter_hash.startswith(S1_ADAPTERS_SHA256_PREFIX),
       f"{S1_ADAPTERS_SHA256_PREFIX}... (historical "
       f"{HISTORICAL_ADAPTERS_SHA256[:16]}... preserved)")
 HISTORICAL_RUNNER_SHA256_PREFIX = "29d71dc54f34bc02"
-for name, exp in [("runner.py", "ce6ca873acd559c6"), ("report.py", "59caebb3094896f1")]:
+for name, exp in [("runner.py", "c1e42f2cebb5f4fc"), ("report.py", "59caebb3094896f1")]:
     h = hashlib.sha256((ROOT / "vuln_hunter" / name).read_bytes()).hexdigest()
     check(f"T5-{4 + ['runner.py', 'report.py'].index(name)}", h.startswith(exp),
           f"T5d: {name} SHA-256 prefix matches the authorised build "

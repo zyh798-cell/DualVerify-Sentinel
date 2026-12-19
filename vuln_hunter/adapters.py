@@ -505,7 +505,7 @@ class HTTPProbeAdapter(ToolAdapter):
         except Exception as exc:  # noqa: BLE001 - honest failure reporting
             log.write(f"probe error: {exc.__class__.__name__}: {exc}\n")
             return AdapterResult(
-                "FAILED", False, f"probe failed: {exc.__class__.__name__}: {exc}",
+                "FAILED", False, f"probe failed: {exc.__class__.__name__}",
                 meta={"env_policy": "direct",
                       "execution_diagnostics": [execution_diagnostic(
                           "HTTP_TRANSPORT_ERROR", "EXECUTION_FAILURE",
@@ -602,7 +602,7 @@ class NucleiAdapter(ToolAdapter):
                 text=True, encoding="utf-8", errors="replace", env=tool_env(),
             )
         except FileNotFoundError as exc:
-            return AdapterResult("FAILED", False, f"nuclei spawn failed: {exc}")
+            return AdapterResult("FAILED", False, f"nuclei spawn failed: {exc.__class__.__name__}")
 
         out_buf: list[str] = []
         err_buf: list[str] = []
@@ -672,7 +672,7 @@ class NucleiAdapter(ToolAdapter):
                     except Exception as exc:  # noqa: BLE001
                         cleanup["tree_kill_detail"] = ""
                         cleanup["tree_kill_decode_error"] = (
-                            f"{exc.__class__.__name__}: {exc}"[:120])
+                            f"{exc.__class__.__name__}"[:120])
             else:
                 cleanup["tree_kill_status"] = "SKIPPED_NON_WIN"
             try:
@@ -682,7 +682,7 @@ class NucleiAdapter(ToolAdapter):
             except ProcessLookupError:
                 cleanup["root_kill"] = "ALREADY_EXITED"
             except OSError as exc:
-                cleanup["root_kill"] = f"ERROR:OSError:{exc}"[:120]
+                cleanup["root_kill"] = f"ERROR:{exc.__class__.__name__}"[:120]
             except Exception as exc:  # noqa: BLE001
                 cleanup["root_kill"] = (
                     f"ERROR:Unexpected:{exc.__class__.__name__}")
@@ -706,7 +706,7 @@ class NucleiAdapter(ToolAdapter):
                 log.flush()
             except Exception as exc:  # noqa: BLE001
                 cleanup["log_write_error"] = (
-                    f"{exc.__class__.__name__}: {exc}"[:120])
+                    f"{exc.__class__.__name__}"[:120])
         else:
             try:
                 proc.wait(timeout=10)

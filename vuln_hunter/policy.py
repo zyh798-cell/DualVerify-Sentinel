@@ -38,7 +38,16 @@ _TICKET_TOKEN = "dvs-run-ticket-v1"  # internal construction guard (API hardenin
 
 
 class PolicyRefusal(Exception):
-    """Raised when issuing a run ticket fails an authorization check."""
+    """Raised when issuing a run ticket fails an authorization check.
+
+    ``reason_code`` is the stable machine-readable classification of the
+    refusal (design §9); it defaults to None so existing raise sites stay
+    valid.
+    """
+
+    def __init__(self, message: str, reason_code: str | None = None):
+        super().__init__(message)
+        self.reason_code = reason_code
 
 
 @dataclass(frozen=True)
@@ -168,17 +177,18 @@ class PolicyEngine:
         for an unauthorized target.
         """
         if not adapter_id or not str(adapter_id).strip():
-            raise PolicyRefusal("issue_ticket: adapter_id is required")
+            raise PolicyRefusal("issue_ticket: adapter_id is required",
+                                reason_code="adapter_empty")
         if target_kind != "fs_path":
             terr = self.target_allowed(target)
             if terr:
-                raise PolicyRefusal(terr)
+                raise PolicyRefusal(terr, reason_code="target_not_allowed")
         werr = self.window_ok()
         if werr:
-            raise PolicyRefusal(werr)
+            raise PolicyRefusal(werr, reason_code="window_expired")
         aerr = self.ack_error()
         if aerr:
-            raise PolicyRefusal(aerr)
+            raise PolicyRefusal(aerr, reason_code="ack_error")
         # window end for the ticket record (best-effort parse; window_ok
         # already passed, so the window string is well-formed)
         window_end = None

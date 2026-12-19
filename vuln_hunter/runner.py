@@ -22,6 +22,7 @@ Per-step order (fail-closed):
 import time
 from pathlib import Path
 
+from . import action_trace
 from .adapters import AdapterResult, GateRequired, get_adapter
 from .evidence_link import make_link_key
 from .findings import EvidenceRef
@@ -74,9 +75,14 @@ def _finding_evidence_refs(findings) -> list:
 
 class Executor:
     def __init__(self, policy, journal, evidence_dir, sleep_fn=time.sleep,
-                 max_attempts=2, synthetic_run: bool = False):
+                 max_attempts=2, synthetic_run: bool = False,
+                 turn_id: str | None = None):
         self.policy = policy
         self.journal = journal
+        # Stable per-run identifier supplied by the top-level entry point
+        # (design §4.1 field 3).  Predating callers may omit it; a token is
+        # made here so no path invents one lazily mid-step.
+        self.turn_id = turn_id or action_trace.new_turn_id()
         self.evidence_dir = Path(evidence_dir)
         self.evidence_dir.mkdir(parents=True, exist_ok=True)
         self.sleep_fn = sleep_fn
@@ -99,6 +105,40 @@ class Executor:
         if (self.evidence_dir / "CANCEL").exists():
             self._cancel_flag = True
         return self._cancel_flag
+
+    # ---- Action Trace helpers (design §2.2 / §6.1) ------------------------
+    def _args_payload(self, step: dict, ticket=None) -> dict:
+        options = {}
+        for key in ("nuclei_ids", "nuclei_tags"):
+            if step.get(key):
+                options[key] = step[key]
+        if step.get("semgrep_rules"):
+            options["semgrep_rules"] = step["semgrep_rules"]
+        return {
+            "adapter": step.get("adapter"),
+            "target": getattr(ticket, "target", None) or step.get("target"),
+            "target_kind": step.get("target_kind", "net"),
+            "timeout": step.get("timeout", 30),
+            "mode": getattr(ticket, "mode", None)
+            or getattr(self.policy, "mode", None),
+            "step_options": options,
+        }
+
+    def _action_started(self, step: dict, decision: str, reason_code=None,
+                        decided_at=None, ticket=None) -> dict:
+        return action_trace.start_action(
+            self.journal, turn_id=self.turn_id,
+            intent=str(step.get("id")), target=str(step.get("target")),
+            args_payload=self._args_payload(step, ticket), decision=decision,
+            reason_code=reason_code, decided_at=decided_at or utcnow(),
+            parent_action_id=None)
+
+    def _action_finished(self, action_id: str, res) -> dict:
+        result, error_type = action_trace.classify_status(res.status)
+        return action_trace.finish_action(
+            self.journal, action_id=action_id, result=result,
+            output_digest=action_trace.output_digest(res),
+            error_type=error_type)
 
     # ---- single step -------------------------------------------------------
     def run_step(self, step: dict) -> dict:
@@ -137,6 +177,7 @@ class Executor:
                 "reason": f"gate: {exc}",
             }
             self.journal.append("step_start", **rec)
+            self._action_started(step, "not_evaluated")
             self.results[step_id] = rec
             self._append_step_end(rec)
             return rec
@@ -147,6 +188,7 @@ class Executor:
                 "reason": f"unknown adapter: {exc}",
             }
             self.journal.append("step_start", **rec)
+            self._action_started(step, "not_evaluated")
             self.results[step_id] = rec
             self._append_step_end(rec)
             return rec
@@ -166,6 +208,7 @@ class Executor:
         if self._cancelled():
             rec["status"] = "CANCELLED"
             rec["reason"] = "cancellation requested"
+            self._action_started(step, "not_evaluated")
         else:
             bad_deps = [
                 d
@@ -175,20 +218,24 @@ class Executor:
             if bad_deps:
                 rec["status"] = "SKIPPED"
                 rec["reason"] = f"dependencies not COMPLETED: {bad_deps}"
+                self._action_started(step, "not_evaluated")
             else:
                 if any(self.results.get(d, {}).get("quarantined") for d in step.get("deps", [])):
                     rec["status"] = "SKIPPED"
                     rec["reason"] = "dependency quarantined (e.g. HTTP 429)"
+                    self._action_started(step, "not_evaluated")
                 else:
                     werr = self.policy.window_ok()
                     if werr:
                         rec["status"] = "ABORTED"
                         rec["reason"] = f"authorization window: {werr}"
+                        self._action_started(step, "not_evaluated")
                     else:
                         aerr = self.policy.adapter_allowed(adapter.risk)
                         if aerr:
                             rec["status"] = "REFUSED"
                             rec["reason"] = aerr
+                            self._action_started(step, "not_evaluated")
                         else:
                             # Network targets must be inside scope; filesystem
                             # targets (e.g. bandit source dirs) are local
@@ -198,11 +245,13 @@ class Executor:
                                 if terr:
                                     rec["status"] = "REFUSED"
                                     rec["reason"] = terr
+                                    self._action_started(step, "not_evaluated")
                                 else:
                                     perr = adapter.preflight()
                                     if perr:
                                         rec["status"] = "SKIPPED"
                                         rec["reason"] = f"preflight: {perr}"
+                                        self._action_started(step, "not_evaluated")
                                     else:
                                         rec.update(self._attempt_loop(step, adapter))
                             else:
@@ -210,6 +259,7 @@ class Executor:
                                 if perr:
                                     rec["status"] = "SKIPPED"
                                     rec["reason"] = f"preflight: {perr}"
+                                    self._action_started(step, "not_evaluated")
                                 else:
                                     rec.update(self._attempt_loop(step, adapter))
 
@@ -287,6 +337,10 @@ class Executor:
                     log.write(f"[gate] ticket refused: {exc}\n")
                     rec["status"] = "REFUSED"
                     rec["reason"] = f"ticket: {exc}"
+                    self._action_started(
+                        step, "deny",
+                        reason_code=getattr(exc, "reason_code", None),
+                        decided_at=utcnow())
                     self.journal.append(
                         "attempt_end", step=step["id"], attempt=n,
                         status="REFUSED", ok=False, detail=rec["reason"], meta={},
@@ -296,12 +350,18 @@ class Executor:
                     log.write(f"[gate] ticket error: {exc.__class__.__name__}: {exc}\n")
                     rec["status"] = "REFUSED"
                     rec["reason"] = f"ticket error: {exc.__class__.__name__}"
+                    self._action_started(step, "deny",
+                                         reason_code="ticket_error",
+                                         decided_at=utcnow())
                     self.journal.append(
                         "attempt_end", step=step["id"], attempt=n,
                         status="REFUSED", ok=False, detail=rec["reason"], meta={},
                     )
                     return rec
                 res = None
+                started_action = self._action_started(
+                    step, "allow", reason_code=None,
+                    decided_at=ticket.issued_at, ticket=ticket)
                 try:
                     res = adapter.execute(
                         ticket, policy=self.policy,
@@ -315,8 +375,9 @@ class Executor:
                     log.write(f"[adapter-error] {exc.__class__.__name__}: {exc}\n")
                     res = AdapterResult(
                         "FAILED", False,
-                        f"adapter error: {exc.__class__.__name__}: {str(exc)[:200]}",
+                        f"adapter error: {exc.__class__.__name__}",
                     )
+            self._action_finished(started_action["action_id"], res)
             journal_meta = res.meta if res.meta else {}
             self.journal.append(
                 "attempt_end",

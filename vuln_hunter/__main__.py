@@ -14,6 +14,7 @@ import json
 import sys
 from pathlib import Path
 
+from . import action_trace
 from .decision import DecisionEngine
 from .gate import run_gate
 from .journal import EvidenceJournal
@@ -117,12 +118,16 @@ def main(argv=None) -> int:
     from .journal import JournalIntegrityError, audit_status, utcnow
 
     stamp = utcnow().replace(":", "").replace("-", "")
+    # One stable id per top-level execution request (design §4.1 field 3),
+    # decoupled from the second-resolution evidence-dir stamp.
+    turn_id = action_trace.new_turn_id()
     exit_code = 1
     try:
         ev = fresh_evidence_dir(args.evidence_dir or f"evidence/engine-{stamp}")
         journal = EvidenceJournal(ev / "journal.jsonl")
         journal.append("run_start", mode=args.mode, target=args.target,
-                       scope=str(args.scope), evidence_dir=str(ev))
+                       scope=str(args.scope), evidence_dir=str(ev),
+                       turn_id=turn_id)
 
         # --- gate: REAL subprocess, same check a human runs ----------------
         # Fail-closed: ANY gate failure (missing module, crash, timeout, parse
@@ -171,7 +176,8 @@ def main(argv=None) -> int:
                     semgrep_rules=args.semgrep_rules or None,
                 )
                 executor = Executor(policy, journal, ev,
-                                    synthetic_run=args.synthetic)
+                                    synthetic_run=args.synthetic,
+                                    turn_id=turn_id)
                 decision_trace = None
                 if args.loop:
                     engine = DecisionEngine(max_steps=args.max_steps)
@@ -235,6 +241,13 @@ def main(argv=None) -> int:
                   f"run result NOT integrity-certified (reported: {summary}, "
                   f"non-audit exit would have been {exit_code})", file=sys.stderr)
             exit_code = 3
+    except action_trace.ActionTraceError as exc:
+        # Audit failure: the action-trace contract could not be satisfied
+        # (construction / validation / lifecycle). Same exit-3 semantics as a
+        # journal integrity failure; never disguised as a normal outcome.
+        print(f"[AUDIT FAILURE] action trace unusable, run result NOT "
+              f"certified: {exc.__class__.__name__}: {exc}", file=sys.stderr)
+        return 3
     except (JournalIntegrityError, OSError) as exc:
         # Audit failure: journal cannot be written/verified reliably. Never
         # disguise this as a normal run outcome — stop with a distinct code.
