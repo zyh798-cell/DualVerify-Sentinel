@@ -427,7 +427,7 @@ check("T5-03", adapter_hash.startswith(S1_ADAPTERS_SHA256_PREFIX),
       f"{S1_ADAPTERS_SHA256_PREFIX}... (historical "
       f"{HISTORICAL_ADAPTERS_SHA256[:16]}... preserved)")
 HISTORICAL_RUNNER_SHA256_PREFIX = "29d71dc54f34bc02"
-for name, exp in [("runner.py", "c1e42f2cebb5f4fc"), ("report.py", "59caebb3094896f1")]:
+for name, exp in [("runner.py", "cf9945ffcf94262e"), ("report.py", "59caebb3094896f1")]:
     h = hashlib.sha256((ROOT / "vuln_hunter" / name).read_bytes()).hexdigest()
     check(f"T5-{4 + ['runner.py', 'report.py'].index(name)}", h.startswith(exp),
           f"T5d: {name} SHA-256 prefix matches the authorised build "

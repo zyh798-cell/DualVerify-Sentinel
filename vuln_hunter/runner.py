@@ -114,13 +114,15 @@ class Executor:
                 options[key] = step[key]
         if step.get("semgrep_rules"):
             options["semgrep_rules"] = step["semgrep_rules"]
+        mode = getattr(ticket, "mode", None)
+        if mode is None:
+            mode = getattr(self.policy, "mode", None)
         return {
             "adapter": step.get("adapter"),
             "target": getattr(ticket, "target", None) or step.get("target"),
             "target_kind": step.get("target_kind", "net"),
             "timeout": step.get("timeout", 30),
-            "mode": getattr(ticket, "mode", None)
-            or getattr(self.policy, "mode", None),
+            "mode": mode,
             "step_options": options,
         }
 

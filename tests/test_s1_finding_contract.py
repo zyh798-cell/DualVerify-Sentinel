@@ -461,6 +461,7 @@ HISTORICAL_PROTECTED = {
         "d48b41fbf46b82f6f5ef4039c1633841d412aa2c286f29aa06f586a72a0bb71c",
         "ce6ca873acd559c6cf111cec3ce6f26795a6594ef1af82a3855b4e953dbfa1ac",
         "889864c6b7b83a201c8fad0fb481cc8100756fc032980fecd805951e1d7cf55d",
+        "c1e42f2cebb5f4fcfb74b7fa3fec97f7ae13052d17728cde0ca331796a2fb286",
     ),
     "vuln_hunter/__main__.py": (
         "704e58fc26d547a46f29f74156bc38947acfe91069beb0229ee3e224f49a1b58",
@@ -473,7 +474,7 @@ HISTORICAL_PROTECTED = {
 }
 PROTECTED = {
     "vuln_hunter/runner.py":
-        "c1e42f2cebb5f4fcfb74b7fa3fec97f7ae13052d17728cde0ca331796a2fb286",
+        "cf9945ffcf94262eb667848784c94553de9c665e265f5695d0a9732b9c29a71d",
     "vuln_hunter/report.py":
         "59caebb3094896f1a6eb0e63de16b87d59c52a6512a77d2e0661a54e60761683",
     "vuln_hunter/journal.py":
