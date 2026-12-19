@@ -40,7 +40,6 @@ sys.path.insert(0, str(ROOT))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from _pin_canonical import (  # noqa: E402
     canonical_digest,
-    raw_digest,
 )
 
 from vuln_hunter.adapters import AdapterResult  # noqa: E402
@@ -412,23 +411,24 @@ check("G2-KNOWN-LIMIT", FAKE_BARE_SECRET in g2,
 # (never deleted, never overwritten); docs/ and the protected copy keep their
 # original pins untouched.
 # ==========================================================================
-# H-2 (V2P-G1): legacy raw-byte digest; anti-rollback membership uses
-# raw_digest. Canonical recompute with generation->commit mapping is V2P-H1.
-# Do not rewrite or reorder this tuple.
+# H-1B (V2P-H1A/H-1B): canonical digests recomputed from the git blobs of
+# each verified generation (oldest first). The second entry is the S1 blob
+# backfilled by V2P-H1A. Compared against canonical_digest(current).
 HISTORICAL_ADAPTERS_SHA256 = (
-    "65ece047b13784e0efbf00bd71166279734ea150a90ec56db5830bd551098f59")
+    "65ece047b13784e0efbf00bd71166279734ea150a90ec56db5830bd551098f59",
+    "456f1097cf0a51d955b12cdcd7cb084cfda45148bcb355176ee271133e40040e",
+)
 S1_ADAPTERS_SHA256_PREFIX = "95d538c7bf51896c"
 src = (ROOT / "vuln_hunter" / "adapters.py").read_text(encoding="utf-8")
 adapter_path = ROOT / "vuln_hunter" / "adapters.py"
 adapter_bytes = adapter_path.read_bytes()
 adapter_canonical = canonical_digest(adapter_path, adapter_bytes)
-adapter_raw = raw_digest(adapter_bytes)
 check("T5-01", "from .findings import (" in src
       and "return _bind_finding_contract(result, self, step)" in src
       and "_FINDING_PROFILES" in src,
       "T5a: adapters.py binds the unified Finding contract at the "
       "production execute() boundary (S1 / D-11 3.3)")
-check("T5-01b", adapter_raw not in HISTORICAL_ADAPTERS_SHA256,
+check("T5-01b", adapter_canonical not in HISTORICAL_ADAPTERS_SHA256,
       "T5a2: pre-S1 frozen hash retained as historical evidence; the "
       "authorised S1 change is real, not a no-op")
 check("T5-02", 'class AdapterResult:' in src and '"type": "http_service"' in src
@@ -437,7 +437,7 @@ check("T5-02", 'class AdapterResult:' in src and '"type": "http_service"' in src
 check("T5-03", adapter_canonical.startswith(S1_ADAPTERS_SHA256_PREFIX),
       f"T5c: adapters.py SHA-256 pin updated to the authorised S1 build "
       f"{S1_ADAPTERS_SHA256_PREFIX}... (historical "
-      f"{HISTORICAL_ADAPTERS_SHA256[:16]}... preserved)")
+      f"{HISTORICAL_ADAPTERS_SHA256[0][:16]}... preserved)")
 HISTORICAL_RUNNER_SHA256_PREFIX = "29d71dc54f34bc02"
 for name, exp in [("runner.py", "67560b5f4e9242db"), ("report.py", "59caebb3094896f1")]:
     h = canonical_digest(ROOT / "vuln_hunter" / name,
@@ -448,14 +448,14 @@ for name, exp in [("runner.py", "67560b5f4e9242db"), ("report.py", "59caebb30948
           f"2B-2C; report.py unchanged)")
 # historical traceability: the pre-S2-a runner pin is retained and provably
 # distinct from the current one (never deleted, never overwritten).
-# H-2: this non-matching check stays on the legacy raw-byte digest so that it
-# keeps comparing against the raw-era historical prefix (V2P-H1 will recompute
-# the same-caliber generation mapping).
+# H-1B: the non-matching check is same-caliber (canonical); the prefix is
+# runner gen0's canonical digest first 16 hex (V2P-H1A-verified).
 check("T5-05b",
       HISTORICAL_RUNNER_SHA256_PREFIX != "ce6ca873acd559c6"
       and len(HISTORICAL_RUNNER_SHA256_PREFIX) == 16
       and all(c in "0123456789abcdef" for c in HISTORICAL_RUNNER_SHA256_PREFIX)
-      and not raw_digest(
+      and not canonical_digest(
+          ROOT / "vuln_hunter" / "runner.py",
           (ROOT / "vuln_hunter" / "runner.py").read_bytes()
       ).startswith(HISTORICAL_RUNNER_SHA256_PREFIX),
       "T5d2: pre-S2-a runner.py pin preserved as historical evidence and no "

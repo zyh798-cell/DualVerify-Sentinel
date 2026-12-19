@@ -458,26 +458,35 @@ check("S1-G04", F.read_finding_record(nres.findings[0]).coverage.level
 # ==========================================================================
 # H. protection boundary (S1 must NOT touch S2/S3 or frozen artefacts)
 # ==========================================================================
-# Prior-generation pins retained below as HISTORICAL evidence (never deleted,
-# never overwritten). Each entry is a TUPLE of every earlier generation of that
-# file, oldest first; the live PROTECTED pin is the authorised current baseline.
-# H-2 (V2P-G1): legacy raw-byte digests; anti-rollback membership uses
-# raw_digest. Canonical recompute with generation->commit mapping is V2P-H1.
-# Do not rewrite or reorder these tuples.
+# H-1B (V2P-H1A/H-1B): canonical digests recomputed from the git blobs
+# of each verified generation (oldest first). The two backfilled entries
+# (__main__ initial, adapters S1) were real committed blobs missing from
+# the pre-H-1B list. Compared against canonical_digest(current).
 HISTORICAL_PROTECTED = {
     "vuln_hunter/runner.py": (
         "29d71dc54f34bc024bde13cc8ec5fcac2745fddeb676ad302aaa5320ebcd842c",
-        "319905744aca631495abf6a26ee46cd10e30b2c940783858a9c6d6ca1a41fc8b",
-        "d48b41fbf46b82f6f5ef4039c1633841d412aa2c286f29aa06f586a72a0bb71c",
         "ce6ca873acd559c6cf111cec3ce6f26795a6594ef1af82a3855b4e953dbfa1ac",
-        "889864c6b7b83a201c8fad0fb481cc8100756fc032980fecd805951e1d7cf55d",
-        "c1e42f2cebb5f4fcfb74b7fa3fec97f7ae13052d17728cde0ca331796a2fb286",
+        "076420ac4f702e5aa7b48fd876b201c3c14914d1b48bfca637576a9368102bd5",
     ),
     "vuln_hunter/__main__.py": (
+        "f7c26dcc996108c230f91ca1c3942dd76c8a39c2de980c6716d0c8364c79226a",
         "704e58fc26d547a46f29f74156bc38947acfe91069beb0229ee3e224f49a1b58",
     ),
     "vuln_hunter/journal.py": (
         "d111ff77ca81982f37f5f1307d104bbfb46f8c8b03db772b6a876ea8d6e505b8",
+    ),
+}
+# H-1B: legacy raw digests that were written into this test file
+# (b1bf8ca6, a6933c943) but have NO matching blob in the object database
+# (worktree-only intermediate pins, unverifiable). Kept verbatim, never
+# canonicalised, never deletable; compared against raw_digest only.
+UNVERIFIED_HISTORICAL_RAW = {
+    "vuln_hunter/runner.py": (
+        "319905744aca631495abf6a26ee46cd10e30b2c940783858a9c6d6ca1a41fc8b",
+        "d48b41fbf46b82f6f5ef4039c1633841d412aa2c286f29aa06f586a72a0bb71c",
+        "889864c6b7b83a201c8fad0fb481cc8100756fc032980fecd805951e1d7cf55d",
+    ),
+    "vuln_hunter/journal.py": (
         "f74be4a5481d676a4b7f7967a3ddbb7b0ead8eab6e8094d13de594a65f7322d3",
         "2453abc7675421cb448f6b0464222a1c4f41cad4f27f25d93ddecacc14436163",
     ),
@@ -509,18 +518,19 @@ for rel, expected in PROTECTED.items():
           f"in canonical (EOL-normalised) form")
 
 # HISTORICAL_PROTECTED is NOT dead data. Each file's prior generations are
-# re-verified as a COMPLETE SET, separate from the live-pin check above:
-# every listed value must be a well-formed sha256 hex string, the tuple must
-# hold no duplicates and no extra entries, no historical value may equal the
-# CURRENT pin, and the live file must not match any historical value. This
-# proves the retained pins were neither deleted nor silently replaced by the
-# current one — a format/length/inequality check alone would not.
-# H-2: `cur` is a canonical (EOL-normalised) digest while `olds` are legacy
-# raw-byte digests - the cross-caliber inequality below is expected; the
-# same-caliber generation verification is deferred to V2P-H1.
+# re-verified as a COMPLETE SET in the SAME caliber as the live pin
+# (canonical, EOL-normalised): every listed value must be a well-formed
+# sha256 hex string, the tuple must hold no duplicates and no extra entries,
+# no historical value may equal the CURRENT canonical pin, and the live
+# file's canonical digest must not match any historical value. This proves
+# the retained pins were neither deleted nor silently replaced by the
+# current one - a format/length/inequality check alone would not.
+# H-1B: canonical-vs-canonical comparison; the generation->commit mapping
+# was established in V2P-H1A and these canonical values were recomputed from
+# the git blobs of each verified generation.
 for rel, olds in HISTORICAL_PROTECTED.items():
     cur = PROTECTED[rel]
-    actual = raw_digest((ROOT / rel).read_bytes())
+    actual = canonical_digest(rel, (ROOT / rel).read_bytes())
     check(f"S1-H[hist/{rel.split('/')[-1]}]",
           isinstance(olds, tuple) and len(olds) >= 1
           and len(set(olds)) == len(olds)
@@ -528,9 +538,23 @@ for rel, olds in HISTORICAL_PROTECTED.items():
                   and all(c in "0123456789abcdef" for c in o) for o in olds)
           and all(o != cur for o in olds)
           and actual not in olds,
-          f"{rel}: {len(olds)} historical pin(s) preserved verbatim and "
-          f"complete (no deletion, no replacement), all distinct from the "
-          f"current pin")
+          f"{rel}: {len(olds)} historical canonical pin(s) complete (no "
+          f"deletion, no replacement), all distinct from the current "
+          f"canonical pin")
+
+# UNVERIFIED_HISTORICAL_RAW is the disjoint set of legacy raw digests that
+# have no matching blob in the object database (V2P-H1A). They are compared
+# against raw_digest only, kept verbatim, and never canonicalised.
+for rel, olds in UNVERIFIED_HISTORICAL_RAW.items():
+    actual = raw_digest((ROOT / rel).read_bytes())
+    check(f"S1-H[unver/{rel.split('/')[-1]}]",
+          isinstance(olds, tuple) and len(olds) >= 1
+          and len(set(olds)) == len(olds)
+          and all(isinstance(o, str) and len(o) == 64
+                  and all(c in "0123456789abcdef" for c in o) for o in olds)
+          and actual not in olds,
+          f"{rel}: {len(olds)} unverified raw historical pin(s) kept "
+          f"verbatim and distinct from the current raw digest")
 
 # ==========================================================================
 # I. real Runner -> Journal -> Report compatibility (NO S2/S3 source edits)
@@ -714,6 +738,28 @@ for _rel, _expected in PROTECTED.items():
 check("T-PIN-EOL-05", _eol_forms_ok,
       "every PROTECTED pin is reproduced from both the LF and the CRLF "
       "rendering of the on-disk bytes (nothing written to disk)")
+# ---- H-1B: historical generation sets --------------------------------------
+_hist_vals = [v for tup in HISTORICAL_PROTECTED.values() for v in tup]
+_unver_vals = [v for tup in UNVERIFIED_HISTORICAL_RAW.values() for v in tup]
+check("T-PIN-HIST-01",
+      len(HISTORICAL_PROTECTED["vuln_hunter/runner.py"]) == 3
+      and len(HISTORICAL_PROTECTED["vuln_hunter/__main__.py"]) == 2
+      and len(HISTORICAL_PROTECTED["vuln_hunter/journal.py"]) == 1
+      and len(UNVERIFIED_HISTORICAL_RAW["vuln_hunter/runner.py"]) == 3
+      and len(UNVERIFIED_HISTORICAL_RAW["vuln_hunter/journal.py"]) == 2
+      and not (set(_hist_vals) & set(_unver_vals))
+      and all(len(v) == 64 and all(c in "0123456789abcdef" for c in v)
+              for v in _hist_vals + _unver_vals),
+      "canonical and unverified historical sets are disjoint, all 64-hex, "
+      "with exact counts 3/2/1 and 3/2")
+_hist_ne_current = True
+for _rel, _olds in HISTORICAL_PROTECTED.items():
+    _cur = canonical_digest(_rel, (ROOT / _rel).read_bytes())
+    if any(o == _cur for o in _olds):
+        _hist_ne_current = False
+check("T-PIN-HIST-02", _hist_ne_current,
+      "no canonical historical generation equals its file's current pin")
+
 
 print("-" * 78)
 print(f"S1 / P0-2 CONTRACT ACCEPTANCE: "
