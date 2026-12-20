@@ -182,7 +182,49 @@ OS-level sandbox. Packaging must be judged by a build of this version; older
 build artifacts are not evidence for the current release. This is an engineering
 foundation, not a production-ready assessment product.
 
-## 9. Contribute and get involved
+## 9. V2 Preview
+
+**Baseline:** `main` @ `54bcc98` (clean tree, tag `v0.2.0-rc.1`).
+
+Gen-1 established the authorization gate, the deterministic executor and the
+hash-chained evidence journal. V2 Preview adds the layer that was missing:
+**making the record explain itself** — what was attempted, what was verified
+before a tool call, how risk was re-evaluated against prior evidence, and
+whether a new turn's findings contradict what earlier turns concluded.
+
+Four modules, all enforced in code:
+
+| Module | Position | Default | Key boundary |
+|---|---|---|---|
+| **V2P Action Trace** | Immutable, redacted per-attempt events (`action_started` / `action_finished`) joining the same journal chain | Emitted per attempt by the executor | Redacted args only; no new event names; never rewrites the journal or mints finding IDs |
+| **V2V Pre-tool-call Verification** | Pure, fail-closed validation of one tool call before execution | Always on for every call | Standard library only; no journal write, no clock, no adapter import |
+| **V2R Risk-adaptive Authorization** | Optional re-assessment of a call's risk from target sensitivity and prior evidence | **Off** unless `scope["risk_adaptive"]` is present; legacy behavior otherwise | Effective risk only rises, capped at R4; R3+ reuses `risk_acknowledgement`; refusal carries `reason_code=risk_ceiling` |
+| **CEC Cross-turn Evidence Consistency** | Standalone, read-only CLI auditor over one finished turn plus an append-only ledger | Run explicitly; not wired into the run chain | No external anchor; detection is in-chain self-consistency plus duplicate-turn detection |
+
+**CEC — shortest use:**
+
+```bash
+python -m vuln_hunter.evidence_consistency \
+  --current-evidence-dir <dir-with-journal.jsonl> \
+  --ledger <ledger.jsonl> [--report <report.json>]
+# exit 0 = consistent / review_required · 1 = conflict · 2 = invalid
+```
+
+CEC is a **standalone auditor**: it has no authorization or gating effect, adds
+no session, keeps `correlation` at `NONE`, keeps `granularity` at
+`SINGLE_EXECUTION`, and provides **no external trusted anchor** — the Evidence
+Journal remains the authoritative raw-evidence log, and the CEC ledger cannot
+replace it.
+
+Verification summary: the CEC acceptance run and the existing regression suites
+passed; exact counts, exit codes and scope notes are recorded in
+[docs/V2-PREVIEW.md](docs/V2-PREVIEW.md). This README does not treat test counts
+as a capability claim.
+
+See also: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) ·
+[docs/V2-PREVIEW.md](docs/V2-PREVIEW.md).
+
+## 10. Contribute and get involved
 
 A star helps other people find the project. Trying DVS against your own lab
 targets, reporting what you see, and opening a pull request are all equally
@@ -205,7 +247,7 @@ Use **Issues** for bugs, platform results and proposals; use **Pull Requests** f
 code and documentation changes. Do not attach real target data, credentials,
 private authorization records or unauthorized scan output to any issue or PR.
 
-## 10. License and links
+## 11. License and links
 
 - **License**: MIT — see [LICENSE](LICENSE).
 - **Security policy**: [SECURITY.md](SECURITY.md).
