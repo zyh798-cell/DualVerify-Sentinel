@@ -21,11 +21,11 @@ Deterministic execution. Explicit authorization boundaries. Auditable security e
 [![Platform](https://img.shields.io/badge/Platform-Windows%20Verified-085041)](#7-platform-compatibility-and-community-testing)
 [![Dependencies](https://img.shields.io/badge/Dependencies-Standard%20Library%20Only-0C447C)](#3-requirements)
 [![Use](https://img.shields.io/badge/Use-Authorized%20Testing%20Only-BA7517)](#5-authorization-and-safety)
-[![Status](https://img.shields.io/badge/Status-Gen--1-0C447C)](#8-project-status-and-direction)
+[![Stage](https://img.shields.io/badge/Stage-V2%20Preview-0C447C)](#9-v2-preview)
 
 **English** · [中文](docs/i18n/README.zh-CN.md) · [日本語](docs/i18n/README.ja.md) · [한국어](docs/i18n/README.ko.md) · [Español](docs/i18n/README.es.md) · [Français](docs/i18n/README.fr.md)
 
-[Overview](#1-what-is-dualverify-sentinel) · [Capabilities](#2-what-it-does-today) · [Quick start](#4-install-and-quick-start) · [Safety](#5-authorization-and-safety) · [Platform testing](#7-platform-compatibility-and-community-testing) · [Contribute](#9-contribute-and-get-involved) · [Security](SECURITY.md)
+[Overview](#1-what-is-dualverify-sentinel) · [Capabilities](#2-what-it-does-today) · [Quick start](#4-install-and-quick-start) · [Safety](#5-authorization-and-safety) · [Platform testing](#7-platform-compatibility-and-community-testing) · [Contribute](#10-contribute-and-get-involved) · [Security](SECURITY.md)
 
 > ⭐ **If this project is useful, please star the repository. Community testing and contributions are welcome.**
 
@@ -56,10 +56,10 @@ Every capability below is enforced by explicit code paths, not by model judgment
 
 | Capability | What is implemented |
 |---|---|
-| **Explicit Authorization** | Scope JSON validated in an **isolated subprocess**; scope hash, mode, target and window are re-verified independently at execution time. Missing, corrupt or expired scope → REFUSED. No bypass path exists. |
+| **Explicit Authorization** | Scope JSON validated in an **isolated subprocess**; scope hash, mode, target and window are re-verified independently at execution time. Missing, corrupt or expired scope → REFUSED on every supported CLI execution path. These are Python-process controls, not OS-level isolation (see section 5). |
 | **Policy-driven Execution** | Five modes with increasing risk ceilings: `passive` (R0), `safe_scan` (R1), `vuln_validation` (R2), `attack_simulation` (R3), `high_risk` (R4). Explicit decision rules stop the loop on refusal, abort or failure; targets are never expanded. |
 | **Risk-aware Controls** | TaskGraph state machine with hard budgets (max 32 nodes, spawn depth 2, 8 spawns), dynamic spawns gated by parent COMPLETED status, and a 12-step check chain per step. No destructive techniques, no persistence, no payload building, no exfiltration of discovered data. |
-| **Security Tool Integration** | Core adapters for `nuclei` and `bandit`; optional `gitleaks` and `semgrep` adapters in `vuln_hunter/adapters_ext/` (local rule files only, no network rule fetching). All adapter output is normalised through the unified Finding Schema (`findings.py`). Missing binaries are skipped gracefully with a preflight report. |
+| **Security Tool Integration** | Core adapters for `nuclei` and `bandit`; optional `gitleaks` and `semgrep` adapters in `vuln_hunter/adapters_ext/` (local rule files only, no network rule fetching). All adapter output is normalised through the unified Finding Schema (`findings.py`). External-tool planning and absence behaviour differ by adapter:<br>**Bandit:** planned whenever a source directory is supplied; it has no preflight binary-availability override, so an unavailable binary makes execution fail rather than being reported as a preflight skip.<br>**Gitleaks:** planned only when a source directory is supplied and its binary is available; if the binary is unavailable, no step is planned.<br>**Semgrep:** planned only when a source directory is supplied, its binary is available, and a local rules source is configured; if any condition is unmet, no step is planned.<br>**Nuclei:** planned only for `vuln_validation` (R2), `attack_simulation` (R3), and `high_risk` (R4) modes; if its binary is unavailable, the planned step is skipped by preflight.<br>A step that is not planned does not produce a preflight skip record. |
 | **Verifiable Audit Evidence** | Append-only SHA-256 hash chain (`seq` / `prev` / `h`) with tamper and reorder detection. An audit failure exits with code 3 instead of presenting an uncertified result as normal. |
 | **Honest, Structured Reporting** | Findings are recorded as-is; unverified tool output is never labelled a confirmed vulnerability; known limitations are listed in every report; no detection-correctness or accuracy claim is made. |
 
@@ -74,7 +74,7 @@ Every capability below is enforced by explicit code paths, not by model judgment
 | Python | >= 3.10 (verified on 3.13.14) |
 | Dependencies | **Standard library only** — no third-party runtime dependencies |
 | OS | Windows **verified**; Linux / macOS **not yet verified** — see section 7 |
-| Optional external tools | `nuclei`, `bandit`, `gitleaks`, `semgrep` — skipped gracefully if absent |
+| Optional external tools | `nuclei`, `bandit`, `gitleaks`, `semgrep`. External-tool planning and absence behaviour differ by adapter:<br>**Bandit:** planned whenever a source directory is supplied; it has no preflight binary-availability override, so an unavailable binary makes execution fail rather than being reported as a preflight skip.<br>**Gitleaks:** planned only when a source directory is supplied and its binary is available; if the binary is unavailable, no step is planned.<br>**Semgrep:** planned only when a source directory is supplied, its binary is available, and a local rules source is configured; if any condition is unmet, no step is planned.<br>**Nuclei:** planned only for `vuln_validation` (R2), `attack_simulation` (R3), and `high_risk` (R4) modes; if its binary is unavailable, the planned step is skipped by preflight.<br>A step that is not planned does not produce a preflight skip record. |
 
 ## 4. Install and quick start
 
@@ -107,7 +107,7 @@ dvs run --scope scripts/example-scope.json --mode safe_scan --target 127.0.0.1:8
 ```
 
 Modes (increasing risk ceiling): `passive` → `safe_scan` → `vuln_validation` →
-`attack_simulation` → `high_risk` (R0–R4). `nuclei` is only invoked at R2+.
+`attack_simulation` → `high_risk` (R0–R4). `nuclei` is only invoked in `vuln_validation` (R2), `attack_simulation` (R3), and `high_risk` (R4) modes.
 
 Exit codes: `0` all steps COMPLETED · `1` finished with failures/refusals ·
 `2` gate/policy-level refusal (nothing executed) · `3` **audit failure** (the
@@ -184,7 +184,7 @@ foundation, not a production-ready assessment product.
 
 ## 9. V2 Preview
 
-**Baseline:** `main` @ `54bcc98` (clean tree, tag `v0.2.0-rc.1`).
+**Documentation snapshot:** `main` @ `adf5221428e4330b87d373b12a91bee105ab2002` (reviewed 2026-12-20). This is a snapshot point in time, not a claim that `main` still sits at this commit. `54bcc98` remains the historical starting point of V2 Preview / CEC.
 
 Gen-1 established the authorization gate, the deterministic executor and the
 hash-chained evidence journal. V2 Preview adds the layer that was missing:

@@ -7,6 +7,29 @@ It separates **implemented code paths** from **verified behaviour**: the presenc
 of an adapter, a schema or a status field is not evidence that the corresponding
 real tool has been run end to end.
 
+## [Unreleased]
+
+### Added
+
+- **V2P Action Trace** — immutable, redacted, per-attempt `action_started` /
+  `action_finished` events joining the same hash-chained evidence journal.
+- **V2V Pre-tool-call Verification** — pure, fail-closed validation of one tool
+  call before execution; standard library only, no journal write, no clock.
+- **V2R Risk-adaptive Authorization** — optional and **off by default**; enabled
+  only when the scope carries a `risk_adaptive` object. Effective risk can only
+  rise and is capped at R4.
+- **CEC Cross-turn Evidence Consistency** — standalone, read-only CLI auditor
+  over one finished turn plus an append-only ledger; **not wired into the run
+  chain** and provides no external trusted anchor.
+- **V2 Preview demo extension** — `demo/v2_preview/run_demo.py` adds reproducible
+  CEC `conflict` and `review_required` scenarios.
+
+### Changed
+
+- Production adapters now lift their observations into the v2 `FindingRecord`
+  contract (legacy aliases preserved), replacing the 0.2.0-rc.1 behaviour
+  described below.
+
 ## [0.2.0-rc.1] - 2026-11-12
 
 The date records when these changes were written into the changelog. It does not
@@ -25,9 +48,10 @@ indicate that a Git tag, a push, or a GitHub Release has been created.
 - Provides deterministic `finding_id` derivation, capped and validated fields,
   reference validation and `redact_evidence()` for secret-shaped content.
 - The `gitleaks` and `semgrep` adapters convert raw records into `Finding`
-  objects through `_to_finding()` and emit `to_dict()` output. The module is a
-  pure addition: the frozen core adapters (`nuclei`, `bandit`, HTTP probe) and
-  the frozen `report.py` retain their original dict shapes.
+  objects through `_to_finding()` and emit `to_dict()` output. At 0.2.0-rc.1 the
+  module was a pure addition: the frozen core adapters (`nuclei`, `bandit`,
+  HTTP probe) and the frozen `report.py` retained their original dict shapes
+  (later superseded — see [Unreleased]).
 
 #### Gitleaks adapter
 

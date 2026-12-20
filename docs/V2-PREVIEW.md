@@ -7,9 +7,9 @@ V2 Preview 是 DualVerify-Sentinel 在 Gen-1（授权门、确定性执行器、
 
 ## 1. 范围与基线
 
-- 基线：`main` @ `54bcc98`（`54bcc98435cc9d45d633e8139f8efa2ca661c139`），
-  工作树干净，tag 仅 `v0.2.0-rc.1`。
-- 本文档只描述当前基线下的实现，不断言各阶段提交历史。
+- 文档快照：`main` @ `adf5221428e4330b87d373b12a91bee105ab2002`（2026-12-20 复核）。
+  这是快照时间点，不代表此后 `main` 仍停留该提交；`54bcc98` 为 V2 Preview / CEC 的历史起点。
+- 本文档只描述该快照下的实现，不断言各阶段提交历史。
 - 四条主线均由显式代码路径强制执行，不依赖模型判断。
 
 ## 2. 四条主线
@@ -187,16 +187,41 @@ CEC 阻断执行。
 
 ## 6. 验证附录
 
-> 本轮仅文档改动，**未重跑测试**；以下为 CEC-E0 验收结果。
+> 本附录区分三类证据：CEC-E0 历史测试结果、可复核的测试文件路径、E 阶段 Demo
+> 结果。**本轮（文档口径修正）未重跑任何测试或 demo。**
 
-- `tests/test_evidence_consistency.py`：**101 checks / 0 failures / rc=0**。
-- 既有 15 套回归全部 rc=0，计数与 V2R 基线一致：
+### 6.1 CEC-E0 历史测试结果（记录的历史验证结果）
+
+- `tests/test_evidence_consistency.py`：**101 checks / 0 failures / rc=0**
+  （CEC-E0 验收的**历史验证结果**。来源：`docs/V2P-CEC-E0-IMPLEMENTATION-REPORT-20261220.md`，
+  该报告为**内部留档、不在公开仓库中**；本轮未重新运行，数字为历史记录。）
+- 既有回归在 CEC-E0 记录为全部 rc=0，计数与 V2R 基线一致：
   `s1` 129、`findings_integration` 90、`action_trace` 43、`engine` 30、
   `decision` 44、`graph_loop` 25、`risk_adaptive` 47、`adapters_gate` 17、
   `pre_tool_verify` 77（77 + 1 skip）、`semgrep` 48、`gitleaks` 34、
   `s2_hardening` 15、`ext12` 36、`taskgraph` 35、`p9` ALL PASSED。
+  这些数字是**记录的历史验证结果**，未附文件级映射，本轮未重跑。
 - 未修改任何旧测试；`PROTECTED` 9 项、`HISTORICAL_PROTECTED`、adapters
   前缀均未变。
+
+### 6.2 可复核的测试文件路径（本轮 glob 确认存在，未运行）
+
+`tests/test_evidence_consistency.py`、`tests/test_s1_finding_contract.py`、
+`tests/test_findings_integration.py`、`tests/test_action_trace.py`、
+`tests/test_engine.py`、`tests/test_decision.py`、`tests/test_graph_loop.py`、
+`tests/test_risk_adaptive.py`、`tests/test_adapters_gate.py`、
+`tests/test_pre_tool_verify.py`、`tests/test_semgrep_integration.py`、
+`tests/test_gitleaks_integration.py`、`tests/test_s2_hardening.py`、
+`tests/test_ext12_registration.py`、`tests/test_taskgraph.py`、
+`tests/test_p9.py`。
+
+### 6.3 E 阶段 Demo 结果（2026-12-20）
+
+- 入口：`demo/v2_preview/run_demo.py`。
+- 结果：demo 脚本内部检查 **103 checks / 0 failures / rc=0**（两次独立运行）。
+  这是 **demo 内部自检计数**，不是「103 套独立测试」，也不构成安全保证。
+- 来源：`docs/V2P-V2-PREVIEW-DEMO-COVERAGE-REPORT-20261220.md` §4/§9（内部
+  ignored 文档）。**本轮未重跑。**
 
 ## 7. 已知限制与后续路线
 
