@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""V2 Preview demo: exercise four shipped capabilities through the real CLI.
+"""V2 Preview demo: exercise six shipped capabilities through the real CLI.
 
 Scope of this script
 --------------------
@@ -27,6 +27,22 @@ exits non-zero):
   4. CEC cross-turn evidence consistency (standalone)
        consistent + ledger append; idempotent re-run; deliberate path conflict
        -> invalid, exit 2, zero writes.
+  5. CEC conflict (standalone)
+       a second, structurally valid turn that reuses a recorded turn_id with
+       different content -> duplicate_turn_id, exit 1, ledger byte-identical.
+  6. CEC review_required (standalone)
+       a later turn that re-examines the same (adapter_id, target_kind, target)
+       and COMPLETES while the historical finding is absent ->
+       prior_absent_after_completion, exit 0, ledger appended with a valid chain.
+
+Fixture semantics for scenarios 5/6: the findings are synthesised at runtime by
+build_finding_record; adapter_id="nuclei" / raw_record_type="nuclei_finding"
+are only labels required to build a legal FindingRecord. NO nuclei scan is
+executed by this demo, which is consistent with the "NOT RUN" nuclei tool
+status line.
+
+Tool status is reported explicitly (RAN / RAN-FAILED / NOT RUN-dependency /
+NOT RUN-outside-plan); a tool that did not run is never shown as PASS.
 
 Safety
 ------
@@ -37,7 +53,8 @@ Safety
 * Standard library only. Python 3.13.
 
 This demo is NOT the runtime governance path: CEC here is the standalone
-auditor, and no conflict / review_required fixture is fabricated.
+auditor. The conflict / review_required turns are built at runtime through the
+real journal + findings APIs (no hand-written JSON), and are repeated twice.
 """
 from __future__ import annotations
 
@@ -646,6 +663,306 @@ def verify_chain(journal_path: Path) -> tuple[bool, int | None, str]:
 
 
 # ---------------------------------------------------------------------------
+# CEC conflict / review_required fixtures (real APIs only)
+# ---------------------------------------------------------------------------
+def make_emission(*, rule: str = "lab-1", severity: str = "high",
+                  target: str = "http://127.0.0.1:8080", adapter: str = "nuclei",
+                  target_kind: str = "net") -> dict:
+    """Build a real FindingRecord emission dict through production APIs.
+
+    Same construction path as tests/test_evidence_consistency.py: no
+    hand-written journal/finding JSON is used to bypass the strict read path.
+    """
+    from vuln_hunter import findings as F
+    raw = {"type": "nuclei_finding", "template": rule, "severity": severity,
+           "name": "lab observation", "host": target, "matched_at": target}
+    reason = F.coverage_reason("LAB_PROBE", "INFORMATIONAL", "NONE",
+                               "adapter", "lab fixture", False)
+    emission = F.build_finding_record(
+        raw, adapter_id=adapter, raw_record_type="nuclei_finding",
+        severity_origin="tool_reported", confidence_origin="not_reported",
+        rule_id_origin="tool_native", target_class="url",
+        execution_status="COMPLETED", reasons=[reason],
+        proof=["report_is_json_array"],
+        step={"id": "s0", "target_kind": target_kind})
+    return F.read_finding_record(emission).to_emission_dict()
+
+
+def finding_id_of(emission: dict) -> str:
+    from vuln_hunter import findings as F
+    return F.read_finding_record(emission).finding["finding_id"]
+
+
+def build_turn_journal(evidence_dir: Path, turn_id: str,
+                       emissions: list[dict]) -> None:
+    """Write one complete, chain-valid turn via the real EvidenceJournal."""
+    from vuln_hunter import journal as J
+    journal = J.EvidenceJournal(evidence_dir / "journal.jsonl")
+    journal.append("run_start", mode="vuln_validation", target="lab",
+                   turn_id=turn_id)
+    journal.append("step_start", id="s0", adapter="nuclei", target="lab",
+                   status="PLANNED")
+    journal.append("step_end", id="s0", adapter="nuclei", target="lab",
+                   status="COMPLETED", findings=list(emissions),
+                   evidence_refs=[])
+    journal.append("run_end", summary="COMPLETED")
+
+
+def strict_parse_ok(evidence_dir: Path) -> bool:
+    """Re-parse every step_end finding through the strict read path."""
+    from vuln_hunter import findings as F
+    for rec in journal_events(evidence_dir / "journal.jsonl"):
+        if rec.get("event") != "step_end":
+            continue
+        for raw in rec.get("findings") or []:
+            F.read_finding_record(raw)
+    return True
+
+
+def cec_cmd(evidence_dir: Path, ledger: Path) -> list[str]:
+    return ["-m", "vuln_hunter.evidence_consistency",
+            "--current-evidence-dir", str(evidence_dir),
+            "--ledger", str(ledger)]
+
+
+def scenario_cec_conflict(*, demo_root: Path, env: dict) -> dict:
+    """Scenario 5: duplicate_turn_id conflict (repeated twice).
+
+    Fixture note: adapter_id="nuclei" / raw_record_type="nuclei_finding" are
+    only the labels build_finding_record needs to synthesise a legal record;
+    no nuclei scan runs here (see the tool status line).
+    """
+    banner("5. CEC conflict (same turn_id, different content)")
+    runs: list[dict] = []
+    for i in (1, 2):
+        root = demo_root / f"conflict-run{i}"
+        ev_a = root / "ev-a"
+        ev_b = root / "ev-b"
+        ev_a.mkdir(parents=True, exist_ok=True)
+        ev_b.mkdir(parents=True, exist_ok=True)
+        ledger = root / "ledger.jsonl"
+        turn_id = f"turn-conflict-{i}-{os.getpid()}"
+        tag = f"cec-conflict{i}"
+
+        em_a = make_emission(rule=f"lab-a-{i}")
+        build_turn_journal(ev_a, turn_id, [em_a])
+        chain_a = verify_chain(ev_a / "journal.jsonl")
+        check(f"{tag}-a-chain", chain_a[0], chain_a[2])
+        check(f"{tag}-a-strict", strict_parse_ok(ev_a),
+              "turn A findings parse through the strict read path")
+
+        p_a = run_cli(cec_cmd(ev_a, ledger), cwd=demo_root, env=env)
+        r_a = parse_last_json(p_a.stdout) if p_a.stdout.strip() else {}
+        check(f"{tag}-a-rc", p_a.returncode == 0, f"rc={p_a.returncode}")
+        check(f"{tag}-a-verdict", r_a.get("verdict") == "consistent",
+              f"verdict={r_a.get('verdict')}")
+        check(f"{tag}-a-appended", r_a.get("ledger_appended") is True,
+              f"ledger_appended={r_a.get('ledger_appended')}")
+
+        em_b = make_emission(rule=f"lab-b-{i}")
+        build_turn_journal(ev_b, turn_id, [em_b])
+        chain_b = verify_chain(ev_b / "journal.jsonl")
+        check(f"{tag}-b-chain", chain_b[0], chain_b[2])
+        check(f"{tag}-b-strict", strict_parse_ok(ev_b),
+              "turn B findings parse through the strict read path")
+
+        before = ledger.read_bytes()
+        p_b = run_cli(cec_cmd(ev_b, ledger), cwd=demo_root, env=env)
+        r_b = parse_last_json(p_b.stdout) if p_b.stdout.strip() else {}
+        after = ledger.read_bytes()
+        codes = [item.get("code") for item in (r_b.get("items") or [])]
+        check(f"{tag}-b-rc", p_b.returncode == 1, f"rc={p_b.returncode}")
+        check(f"{tag}-b-verdict", r_b.get("verdict") == "conflict",
+              f"verdict={r_b.get('verdict')}")
+        check(f"{tag}-b-item", "duplicate_turn_id" in codes,
+              f"items={codes}")
+        check(f"{tag}-b-zero-write", after == before,
+              "ledger bytes unchanged by the conflict run")
+        runs.append({"rc": p_b.returncode, "verdict": r_b.get("verdict"),
+                     "codes": codes, "zero_write": after == before})
+
+    repeat_ok = len(runs) == 2 and runs[0] == runs[1]
+    check("cec-conflict-repeat-consistent", repeat_ok,
+          f"two runs identical: {runs}")
+    return {
+        "name": "CEC conflict (duplicate_turn_id)",
+        "runs": runs,
+        "rc": runs[-1]["rc"] if runs else None,
+        "verdict": runs[-1]["verdict"] if runs else None,
+        "ledger_zero_write": bool(runs) and all(r["zero_write"] for r in runs),
+        "passed": bool(runs) and len(runs) == 2 and all(
+            r["rc"] == 1 and r["verdict"] == "conflict"
+            and "duplicate_turn_id" in r["codes"] and r["zero_write"]
+            for r in runs),
+    }
+
+
+def scenario_cec_review(*, demo_root: Path, env: dict) -> dict:
+    """Scenario 6: prior_absent_after_completion review_required (twice).
+
+    Fixture note: adapter_id="nuclei" / raw_record_type="nuclei_finding" are
+    only the labels build_finding_record needs to synthesise a legal record;
+    no nuclei scan runs here (see the tool status line).
+
+    Private-API note: the ledger chain is recomputed with the module-private
+    ``evidence_consistency._entry_hash``. This demo deliberately depends on that
+    private symbol; if it is renamed or removed the demo fails loudly with an
+    AttributeError instead of silently degrading the assertion.
+    """
+    banner("6. CEC review_required (historical finding absent after completion)")
+    # Private symbol dependency is intentional (see docstring): fail loud, no
+    # silent fallback if _entry_hash disappears.
+    from vuln_hunter import evidence_consistency as C
+    runs: list[dict] = []
+    for i in (1, 2):
+        root = demo_root / f"review-run{i}"
+        ev1 = root / "ev-1"
+        ev2 = root / "ev-2"
+        ev1.mkdir(parents=True, exist_ok=True)
+        ev2.mkdir(parents=True, exist_ok=True)
+        ledger = root / "ledger.jsonl"
+        target = f"http://127.0.0.1:808{i}"
+        turn1 = f"turn-review-{i}-a-{os.getpid()}"
+        turn2 = f"turn-review-{i}-b-{os.getpid()}"
+        tag = f"cec-review{i}"
+
+        em1 = make_emission(rule=f"rx-{i}", target=target)
+        build_turn_journal(ev1, turn1, [em1])
+        historical_fid = finding_id_of(em1)
+        check(f"{tag}-round1-chain", verify_chain(ev1 / "journal.jsonl")[0])
+        check(f"{tag}-round1-strict", strict_parse_ok(ev1))
+
+        p1 = run_cli(cec_cmd(ev1, ledger), cwd=demo_root, env=env)
+        r1 = parse_last_json(p1.stdout) if p1.stdout.strip() else {}
+        check(f"{tag}-round1-rc", p1.returncode == 0, f"rc={p1.returncode}")
+        check(f"{tag}-round1-verdict", r1.get("verdict") == "consistent",
+              f"verdict={r1.get('verdict')}")
+        check(f"{tag}-round1-appended", r1.get("ledger_appended") is True)
+
+        em2 = make_emission(rule=f"ry-{i}", target=target)
+        build_turn_journal(ev2, turn2, [em2])
+        check(f"{tag}-round2-chain", verify_chain(ev2 / "journal.jsonl")[0])
+        check(f"{tag}-round2-strict", strict_parse_ok(ev2))
+        check(f"{tag}-turn-ids-differ", turn1 != turn2)
+
+        before = ledger.read_bytes()
+        p2 = run_cli(cec_cmd(ev2, ledger), cwd=demo_root, env=env)
+        r2 = parse_last_json(p2.stdout) if p2.stdout.strip() else {}
+        after = ledger.read_bytes()
+        codes = [item.get("code") for item in (r2.get("items") or [])]
+        items = r2.get("items") or []
+        check(f"{tag}-round2-rc", p2.returncode == 0, f"rc={p2.returncode}")
+        check(f"{tag}-round2-verdict", r2.get("verdict") == "review_required",
+              f"verdict={r2.get('verdict')}")
+        check(f"{tag}-round2-item",
+              any(it.get("code") == "prior_absent_after_completion"
+                  and it.get("finding_id") == historical_fid for it in items),
+              f"items={codes} historical={historical_fid}")
+        check(f"{tag}-round2-appended", r2.get("ledger_appended") is True)
+        check(f"{tag}-round2-not-conflict",
+              r2.get("verdict") != "conflict"
+              and not any("conflict" in c for c in codes))
+        check(f"{tag}-round2-ledger-changed", after != before)
+
+        lines = [json.loads(x) for x in
+                 after.decode("utf-8").splitlines() if x.strip()]
+        chain_ok = False
+        if len(lines) == 2:
+            e1, e2 = lines
+            body = {k: v for k, v in e2.items() if k != "h"}
+            chain_ok = (e2.get("seq") == 2
+                        and e2.get("prev") == e1.get("h")
+                        and e2.get("h") == C._entry_hash(body))
+        check(f"{tag}-round2-ledger-chain", chain_ok,
+              "seq=2, prev=seq1.h, h recomputes")
+
+        runs.append({"rc": p2.returncode, "verdict": r2.get("verdict"),
+                     "codes": codes, "appended": r2.get("ledger_appended"),
+                     "chain_ok": chain_ok})
+
+    repeat_ok = len(runs) == 2 and runs[0] == runs[1]
+    check("cec-review-repeat-consistent", repeat_ok,
+          f"two runs identical: {runs}")
+    return {
+        "name": "CEC review_required (prior_absent_after_completion)",
+        "runs": runs,
+        "rc": runs[-1]["rc"] if runs else None,
+        "verdict": runs[-1]["verdict"] if runs else None,
+        "ledger_appended": bool(runs) and all(
+            r["appended"] is True for r in runs),
+        "passed": bool(runs) and len(runs) == 2 and all(
+            r["rc"] == 0 and r["verdict"] == "review_required"
+            and "prior_absent_after_completion" in r["codes"]
+            and r["appended"] is True and r["chain_ok"] for r in runs),
+    }
+
+
+def tool_state_lines(legacy_events: list[dict]) -> dict:
+    """Classify each tool into exactly one explicit, unambiguous state.
+
+    Matching uses the REAL scenario-1 journal step_end records only; no guessed
+    step id is used as the sole key. A record matches a tool when either:
+
+      * its ``adapter`` field equals the tool's adapter name (case-insensitive), or
+      * its ``id`` contains the tool name (case-insensitive, fallback).
+
+    RAN is reported only when a matched record carries a status. The status text
+    is preserved verbatim (COMPLETED -> "RAN - completed"; anything else, e.g.
+    FAILED / SKIPPED -> "RAN - <status>"). When several records match, the ones
+    with a non-empty status are used; if their statuses disagree the ambiguity is
+    printed in full and the ``tool-state-<label>`` check fails explicitly (no
+    silent pick). A tool with no matched status is NOT RUN, and the reason is
+    decided by dependency availability:
+
+      * built-in adapter (http_probe)        -> NOT RUN - step not planned
+      * external binary missing (which empty) -> NOT RUN - dependency unavailable
+      * external binary present but not planned -> NOT RUN - outside selected safe_scan plan
+
+    No bare "RAN" / "NOT RUN" strings are emitted; the only non-table value is
+    the explicit "AMBIGUOUS" marker on the disagreement path.
+    """
+    step_ends = step_end_records(legacy_events)
+    specs = [
+        ("gitleaks", "gitleaks", "gitleaks"),
+        ("http_probe", "http_probe", None),
+        ("bandit", "bandit", "bandit"),
+        ("semgrep", "semgrep", "semgrep"),
+        ("nuclei", "nuclei", "nuclei"),
+    ]
+    states: dict[str, str] = {}
+    for label, adapter, binary in specs:
+        matched = []
+        for rec in step_ends:
+            rec_adapter = str(rec.get("adapter") or "")
+            rec_id = str(rec.get("id") or "")
+            if (rec_adapter.lower() == adapter.lower()
+                    or label.lower() in rec_id.lower()):
+                matched.append(rec)
+        non_empty = [r for r in matched if r.get("status")]
+        if not non_empty:
+            if binary is None:
+                states[label] = "NOT RUN - step not planned"
+            elif shutil.which(binary) is None:
+                states[label] = "NOT RUN - dependency unavailable"
+            else:
+                states[label] = "NOT RUN - outside selected safe_scan plan"
+            continue
+        distinct = {str(r.get("status")) for r in non_empty}
+        if len(distinct) > 1:
+            detail = (f"ambiguous step_end matches for {label}: "
+                      + repr([(r.get("id"), r.get("adapter"), r.get("status"))
+                              for r in non_empty]))
+            print(f"[ambiguity] {detail}")
+            check(f"tool-state-{label}", False, detail)
+            states[label] = "AMBIGUOUS"
+            continue
+        status = str(non_empty[0].get("status"))
+        states[label] = ("RAN - completed" if status == "COMPLETED"
+                         else f"RAN - {status}")
+    return states
+
+
+# ---------------------------------------------------------------------------
 # main
 # ---------------------------------------------------------------------------
 def main() -> int:
@@ -687,6 +1004,12 @@ def main() -> int:
             results.append(scenario_cec(demo_root=demo_root,
                                         evidence_dir=demo_root / "evidence-legacy",
                                         env=env))
+            results.append(scenario_cec_conflict(demo_root=demo_root, env=env))
+            results.append(scenario_cec_review(demo_root=demo_root, env=env))
+
+            banner("tool status")
+            for tool, state in tool_state_lines(legacy_events).items():
+                print(f"- {tool}: {state}")
         except subprocess.TimeoutExpired as exc:
             record_failure(f"subprocess-timeout: {exc.cmd}")
             print(f"[FAIL] subprocess-timeout: {exc.cmd}")
