@@ -53,7 +53,7 @@ DualVerify-Sentinel（DVS）是一个**策略驱动的安全验证引擎**：每
 | **显式授权** | 授权范围 JSON 在**独立子进程**中校验；执行时再次独立核验范围哈希、模式、目标与时间窗口。范围缺失、损坏或过期 → 拒绝执行，不存在绕过路径。 |
 | **策略驱动执行** | 五级风险上限模式：`passive`(R0)、`safe_scan`(R1)、`vuln_validation`(R2)、`attack_simulation`(R3)、`high_risk`(R4)。显式决策规则在拒绝、中止或失败时停止循环；目标范围绝不扩张。 |
 | **风险感知控制** | TaskGraph 状态机带硬预算（最多 32 节点、派生深度 2、8 次派生），动态派生以父节点 COMPLETED 为前提，每步执行 12 步检查链。不使用破坏性技术、不建立持久化、不构造载荷、不外传发现的数据。 |
-| **安全工具集成** | 核心适配器 `nuclei` 与 `bandit`；`vuln_hunter/adapters_ext/` 中提供可选的 `gitleaks` 与 `semgrep` 适配器（仅使用本地规则文件，不联网拉取规则）。所有适配器输出经统一 Finding Schema（`findings.py`）归一化；缺少可执行文件时优雅跳过并给出预检报告。 |
+| **安全工具集成** | 核心适配器 `nuclei` 与 `bandit`；`vuln_hunter/adapters_ext/` 中提供可选的 `gitleaks` 与 `semgrep` 适配器（仅使用本地规则文件，不联网拉取规则）。所有适配器输出经统一 Finding Schema（`findings.py`）归一化。外部工具规划与缺失行为按适配器而异：<br>**Bandit:** 只要提供源目录即规划；无 preflight 二进制可用性覆盖，binary 不可用时执行并 `FAILED`，不会被报告为 preflight skip。<br>**Gitleaks:** 仅在提供源目录且 binary 可用时规划；binary 不可用则不规划 step。<br>**Semgrep:** 仅在源目录、binary 与本地 rules source 均可用时规划；任一条件不满足则不规划 step。<br>**Nuclei:** 仅在 `vuln_validation` (R2)、`attack_simulation` (R3)、`high_risk` (R4) 模式规划；binary 不可用时已规划的 step 由 preflight 跳过。<br>未被规划的 step 不产生 preflight skip 记录。 |
 | **可验证审计证据** | 仅追加的 SHA-256 哈希链（`seq` / `prev` / `h`），可检测篡改与重排；审计失败以退出码 3 显式暴露，不会把未经认证的结果伪装成正常结果。 |
 | **诚实的结构化报告** | 发现按原样记录；未经核实的工具输出绝不标注为已确认漏洞；每份报告都列出已知限制；不作检测正确率或准确率承诺。 |
 
@@ -66,7 +66,7 @@ DualVerify-Sentinel（DVS）是一个**策略驱动的安全验证引擎**：每
 | Python | >= 3.10（已在 3.13.14 验证） |
 | 依赖 | **仅标准库** — 无第三方运行时依赖 |
 | 操作系统 | Windows **已验证**；Linux / macOS **尚未验证** — 见第 7 节 |
-| 可选外部工具 | `nuclei`、`bandit`、`gitleaks`、`semgrep`；缺失时优雅跳过 |
+| 可选外部工具 | `nuclei`、`bandit`、`gitleaks`、`semgrep`。外部工具规划与缺失行为按适配器而异：<br>**Bandit:** 只要提供源目录即规划；无 preflight 二进制可用性覆盖，binary 不可用时执行并 `FAILED`，不会被报告为 preflight skip。<br>**Gitleaks:** 仅在提供源目录且 binary 可用时规划；binary 不可用则不规划 step。<br>**Semgrep:** 仅在源目录、binary 与本地 rules source 均可用时规划；任一条件不满足则不规划 step。<br>**Nuclei:** 仅在 `vuln_validation` (R2)、`attack_simulation` (R3)、`high_risk` (R4) 模式规划；binary 不可用时已规划的 step 由 preflight 跳过。<br>未被规划的 step 不产生 preflight skip 记录。 |
 
 ## 4. 安装与快速开始
 
