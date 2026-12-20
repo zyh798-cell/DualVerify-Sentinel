@@ -26,7 +26,7 @@
 
 [English](../../README.md) · [中文](README.zh-CN.md) · **日本語** · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md)
 
-[概要](#1-dualverify-sentinel-とは) · [実装機能](#2-現在実装されている機能) · [クイックスタート](#4-インストールとクイックスタート) · [認可と安全性](#5-認可と安全性) · [プラットフォームテスト](#7-プラットフォーム互換性とコミュニティテスト) · [参加・貢献](#9-参加とコントリビューション) · [Security](../../SECURITY.md)
+[概要](#1-dualverify-sentinel-とは) · [実装機能](#2-現在実装されている機能) · [クイックスタート](#4-インストールとクイックスタート) · [認可と安全性](#5-認可と安全性) · [プラットフォームテスト](#7-プラットフォーム互換性とコミュニティテスト) · [V2 Preview](#9-v2-preview) · [参加・貢献](#10-参加とコントリビューション) · [Security](../../SECURITY.md)
 
 > ⭐ **本プロジェクトが役に立つなら Star をお願いします。コミュニティによるテストと貢献も歓迎します。**
 
@@ -143,7 +143,37 @@ Linux と macOS は**未検証**で、CI もまだ対象にしていません。
 
 現在の計画層は決定論的な静的テンプレートです。アダプタのコード存在はツール実行の検証を意味せず、API 強化は OS レベルのサンドボックスではありません。パッケージングは現バージョンを実際にビルドして判断する必要があり、古いビルド成果物は現バージョンの証拠になりません。これはエンジニアリング基盤であり、本番運用可能な評価製品ではありません。
 
-## 9. 参加とコントリビューション
+## 9. V2 Preview
+
+**ドキュメントスナップショット:** `main` @ `adf5221428e4330b87d373b12a91bee105ab2002`(2026-12-20 にレビュー)。これはある時点のスナップショットであり、`main` がまだこのコミットにあるという主張ではありません。`54bcc98` は V2 Preview / CEC の歴史的起点のままです。
+
+Gen-1 は認可ゲート、決定論的実行エンジン、ハッシュチェーン証跡ジャーナルを確立しました。V2 Preview は欠けていた層を追加します:**記録が自分自身を説明する**こと —— 何を試みたか、ツール呼び出し前に何を検証したか、事前の証跡に基づいてリスクをどう再評価したか、そして新しいターンの検出結果が以前のターンの結論と矛盾するかどうか。
+
+4 つのモジュール、すべてコードで強制されます:
+
+| Module | Position | Default | Key boundary |
+|---|---|---|---|
+| **V2P Action Trace** | 同じジャーナルチェーンに結合する、不変・試行ごと・難読化されたイベント(`action_started` / `action_finished`) | 実行エンジンによって試行ごとに emit される | 難読化された引数のみ。新しいイベント名は追加しない。ジャーナルを書き換えたり finding ID を発行したりしない |
+| **V2V Pre-tool-call Verification** | 実行前に 1 回のツール呼び出しを純粋かつ fail-closed に検証 | すべての呼び出しで常時有効 | 標準ライブラリのみ。ジャーナル書き込みなし、時計なし、アダプタ import なし |
+| **V2R Risk-adaptive Authorization** | ターゲットの機密性と事前の証跡から呼び出しリスクを任意に再評価 | `scope["risk_adaptive"]` が存在する場合を除いて**オフ**。それ以外は従来どおり | 実効リスクは上昇のみ、R4 が上限。R3+ は `risk_acknowledgement` を再利用。拒否は `reason_code=risk_ceiling` を携帯 |
+| **CEC Cross-turn Evidence Consistency** | 完了した 1 ターンと追加専用 ledger に対する独立・読み取り専用の CLI 監査器 | 明示的に実行。実行チェーンには組み込まれていない | 外部アンカーなし。検出はチェーン内自己整合性と重複ターン検出 |
+
+**CEC — 最短の使い方:**
+
+```bash
+python -m vuln_hunter.evidence_consistency \
+  --current-evidence-dir <dir-with-journal.jsonl> \
+  --ledger <ledger.jsonl> [--report <report.json>]
+# exit 0 = consistent / review_required · 1 = conflict · 2 = invalid
+```
+
+CEC は**独立した監査器**です。認可やゲーティングの効果はなく、セッションを追加せず、`correlation` を `NONE` のまま、`granularity` を `SINGLE_EXECUTION` のまま維持し、**外部の信頼できるアンカーは提供しません** —— Evidence Journal は引き続き権威ある生証跡ログであり、CEC ledger はそれを置き換えられません。
+
+検証サマリー: CEC 受け入れ実行と既存の回帰スイートは合格しました。正確な件数、終了コード、スコープメモは [docs/V2-PREVIEW.md](../../docs/V2-PREVIEW.md) に記録されています。この README はテスト件数を能力の主張とは見なしません。
+
+参照: [CONTRIBUTING.md](../../CONTRIBUTING.md) · [SECURITY.md](../../SECURITY.md) · [docs/V2-PREVIEW.md](../../docs/V2-PREVIEW.md)。
+
+## 10. 参加とコントリビューション
 
 Star はプロジェクトを見つけてもらう助けになります。自身の実験環境での試用、気付いた点の報告、Pull Request の作成も歓迎します。詳細は [CONTRIBUTING.md](../../CONTRIBUTING.md) を参照してください。
 
@@ -159,7 +189,7 @@ Star はプロジェクトを見つけてもらう助けになります。自身
 
 バグ・プラットフォーム結果・提案には **Issues**、コードとドキュメントの変更には **Pull Requests** を使用してください。実ターゲットのデータ、認証情報、私有の認可記録、未認可のスキャン出力を issue や PR に添付しないでください。
 
-## 10. ライセンスとリンク
+## 11. ライセンスとリンク
 
 - **ライセンス**：MIT — [LICENSE](../../LICENSE) を参照。
 - **セキュリティポリシー**：[SECURITY.md](../../SECURITY.md)。

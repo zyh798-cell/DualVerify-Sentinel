@@ -26,7 +26,7 @@
 
 [English](../../README.md) · **中文** · [日本語](README.ja.md) · [한국어](README.ko.md) · [Español](README.es.md) · [Français](README.fr.md)
 
-[项目定位](#1-什么是-dualverify-sentinel) · [已实现能力](#2-当前已实现的能力) · [快速开始](#4-安装与快速开始) · [授权与安全](#5-授权与安全) · [平台测试](#7-平台兼容性与社区测试) · [参与贡献](#9-参与贡献) · [Security](../../SECURITY.md)
+[项目定位](#1-什么是-dualverify-sentinel) · [已实现能力](#2-当前已实现的能力) · [快速开始](#4-安装与快速开始) · [授权与安全](#5-授权与安全) · [平台测试](#7-平台兼容性与社区测试) · [V2 Preview](#9-v2-preview) · [参与贡献](#10-参与贡献) · [Security](../../SECURITY.md)
 
 > ⭐ **如果本项目对你有帮助，欢迎点 Star。社区测试与贡献同样欢迎。**
 
@@ -143,7 +143,37 @@ Linux 与 macOS **尚未验证**，CI 也尚未覆盖。如果你在其他平台
 
 当前计划层是确定性的静态模板；适配器代码存在不等于工具运行已验证，API 加固也不是操作系统级沙箱。打包状态必须由当前版本实际构建来判定，旧构建产物不能作为当前版本的证据。这是工程基础层，不是生产就绪的评估产品。
 
-## 9. 参与贡献
+## 9. V2 Preview
+
+**文档快照：** `main` @ `adf5221428e4330b87d373b12a91bee105ab2002`（复核于 2026-12-20）。这是一个时间点快照，并非声称 `main` 仍停留在此提交。`54bcc98` 仍是 V2 Preview / CEC 的历史起点。
+
+Gen-1 建立了授权门禁、确定性执行器与哈希链式证据日志。V2 Preview 补上了缺失的一层：**让记录自我解释** —— 尝试了什么、在工具调用前校验了什么、如何依据先前证据重新评估风险，以及新一轮的发现是否与更早轮次的结论相矛盾。
+
+四个模块，全部由代码强制执行：
+
+| Module | Position | Default | Key boundary |
+|---|---|---|---|
+| **V2P Action Trace** | 不可变、逐次尝试、经脱敏的事件（`action_started` / `action_finished`），接入同一条日志链 | 由执行器逐次尝试发出 | 仅脱敏后的参数；不新增事件名；绝不重写日志或铸造 finding ID |
+| **V2V Pre-tool-call Verification** | 执行前对单次工具调用的纯函数式、失败即拒绝的校验 | 对每次调用始终开启 | 仅使用标准库；不写日志、不读取时钟、不导入适配器 |
+| **V2R Risk-adaptive Authorization** | 依据目标敏感度与先前证据，对调用风险进行可选的再评估 | 除非存在 `scope["risk_adaptive"]`，否则**关闭**；否则沿用旧有行为 | 有效风险只升不降，上限为 R4；R3+ 复用 `risk_acknowledgement`；拒绝时携带 `reason_code=risk_ceiling` |
+| **CEC Cross-turn Evidence Consistency** | 独立、只读的 CLI 审计器，针对一个已完成的 turn 加一本仅追加的 ledger | 显式运行；未接入运行链 | 无外部锚点；检测方式为链内自洽性加重复 turn 检测 |
+
+**CEC — 最短用法：**
+
+```bash
+python -m vuln_hunter.evidence_consistency \
+  --current-evidence-dir <dir-with-journal.jsonl> \
+  --ledger <ledger.jsonl> [--report <report.json>]
+# exit 0 = consistent / review_required · 1 = conflict · 2 = invalid
+```
+
+CEC 是一个**独立审计器**：它没有授权或门控效力，不新增 session，保持 `correlation` 为 `NONE`，保持 `granularity` 为 `SINGLE_EXECUTION`，并且**不提供外部可信锚点** —— Evidence Journal 仍是权威的原始证据日志，CEC ledger 无法取代它。
+
+验证摘要：CEC 验收运行与既有回归套件均已通过；确切的计数、退出码与范围说明记录于 [docs/V2-PREVIEW.md](../../docs/V2-PREVIEW.md)。本 README 不把测试计数当作能力声明。
+
+另见：[CONTRIBUTING.md](../../CONTRIBUTING.md) · [SECURITY.md](../../SECURITY.md) · [docs/V2-PREVIEW.md](../../docs/V2-PREVIEW.md)。
+
+## 10. 参与贡献
 
 点一个 Star 能帮助更多人发现本项目；在自己的实验目标上试用 DVS、反馈观察结果、提交 Pull Request 同样受欢迎。完整指南见 [CONTRIBUTING.md](../../CONTRIBUTING.md)。
 
@@ -159,7 +189,7 @@ Linux 与 macOS **尚未验证**，CI 也尚未覆盖。如果你在其他平台
 
 错误、平台结果与建议请使用 **Issues**；代码与文档改动请使用 **Pull Requests**。任何 issue 或 PR 都不要附带真实目标数据、凭据、私有授权记录或未经授权的扫描输出。
 
-## 10. 许可与链接
+## 11. 许可与链接
 
 - **许可**：MIT — 见 [LICENSE](../../LICENSE)。
 - **安全策略**：[SECURITY.md](../../SECURITY.md)。

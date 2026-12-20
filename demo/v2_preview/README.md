@@ -15,7 +15,7 @@ V2P Action Trace、V2V 执行前校验、V2R 风险自适应授权、CEC 跨 tur
 | 工作目录 | 仓库根（含 `vuln_hunter/__main__.py` 的那一层） |
 | 依赖 | 仅 Python 标准库；不安装任何新依赖 |
 | `gitleaks` | **需要**。`planner` 只有在二进制可解析时才规划 `s4-gitleaks` 步骤 |
-| `bandit` / `semgrep` | 可选。缺失时对应步骤会被规划但 preflight `SKIPPED`（或未规划），属正常现象 |
+| `bandit` / `semgrep` | 可选。规划与否及缺失行为按适配器而异：<br>**Bandit**：提供源目录即规划；无 preflight 二进制可用性覆盖，binary 不可用时执行并 `FAILED`，不会被报告为 preflight skip。<br>**Gitleaks**：仅在提供源目录且 binary 可用时规划；binary 不可用则不规划 step。<br>**Semgrep**：仅在提供源目录、binary 可用且已配置本地 rules source 时规划；任一条件不满足则不规划 step。<br>**Nuclei**：仅在 `vuln_validation` (R2)、`attack_simulation` (R3)、`high_risk` (R4) 模式规划；binary 不可用时已规划的 step 由 preflight 跳过（`SKIPPED`）。<br>未被规划的 step 不产生 preflight skip 记录。 |
 | 网络 | 不需要。全部目标都是 `127.0.0.1` 与临时本地目录 |
 
 脚本启动时会自检仓库根与 `gitleaks` 是否存在；任一不满足即**在创建任何输出之前**
@@ -105,8 +105,8 @@ journal 中按 `adapter` 匹配真实 `step_end`；匹配不到时才按上表�
 - **finding 数量不构成判据**：夹具使用虚构占位符；当前版本的 gitleaks 可能将其判为 0 条
   泄漏（退出码 0），也可能报泄漏（退出码 1）。两种情况适配器都返回 `COMPLETED`，演示只
   要求「扫描真实执行且报告可解析」，不把 finding 数当作通过条件。
-- **`bandit` / `semgrep` 缺失**：相关步骤要么未被规划，要么 preflight `SKIPPED`；
-  演示不把这类步骤当作「已执行」的证据，状态行会如实标为 `NOT RUN - dependency unavailable`。
+- **`bandit` / `semgrep` 缺失**：规划与否及缺失行为按适配器而异——Bandit 提供源目录即规划，binary 不可用时执行并 `FAILED`；Semgrep 仅在源目录、binary 与本地 rules source 均可用时规划，任一条件不满足则不规划 step。
+  演示不把未执行的步骤当作「已执行」的证据，状态行会如实标注（如 `NOT RUN - dependency unavailable` 或 `RAN - FAILED`）。
 - **`nuclei` 未演示**：`safe_scan`（R1）规划不含 nuclei 步骤，本演示未执行 nuclei 扫描；
   即使二进制存在，状态行也标为 `NOT RUN - outside selected safe_scan plan`。
 - **CEC 是 standalone 审计器**：本演示展示的是 run 结束后手动调用 CEC 的行为，

@@ -26,7 +26,7 @@
 
 [English](../../README.md) · [中文](README.zh-CN.md) · [日本語](README.ja.md) · **한국어** · [Español](README.es.md) · [Français](README.fr.md)
 
-[개요](#1-dualverify-sentinel이란) · [구현 기능](#2-현재-구현된-기능) · [빠른 시작](#4-설치-및-빠른-시작) · [인가와 안전](#5-인가와-안전) · [플랫폼 테스트](#7-플랫폼-호환성과-커뮤니티-테스트) · [기여](#9-기여와-참여) · [Security](../../SECURITY.md)
+[개요](#1-dualverify-sentinel이란) · [구현 기능](#2-현재-구현된-기능) · [빠른 시작](#4-설치-및-빠른-시작) · [인가와 안전](#5-인가와-안전) · [플랫폼 테스트](#7-플랫폼-호환성과-커뮤니티-테스트) · [V2 Preview](#9-v2-preview) · [기여](#10-기여와-참여) · [Security](../../SECURITY.md)
 
 > ⭐ **프로젝트가 도움이 된다면 Star를 눌러 주세요. 커뮤니티 테스트와 기여도 환영합니다.**
 
@@ -143,7 +143,37 @@ Linux와 macOS는 **검증되지 않았고** CI도 아직 다루지 않습니다
 
 현재 계획 계층은 결정적 정적 템플릿입니다. 어댑터 코드의 존재는 도구 실행 검증을 뜻하지 않으며, API 강화는 OS 수준 샌드박스가 아닙니다. 패키징은 현재 버전을 실제로 빌드해 판단해야 하며, 오래된 빌드 산출물은 현재 버전의 증거가 되지 않습니다. 이는 엔지니어링 기반 계층이며 상용 수준의 평가 제품이 아닙니다.
 
-## 9. 기여와 참여
+## 9. V2 Preview
+
+**문서 스냅샷:** `main` @ `adf5221428e4330b87d373b12a91bee105ab2002`(2026-12-20 검토). 이는 시점 스냅샷이며 `main`이 여전히 이 커밋에 있다는 주장이 아닙니다. `54bcc98`은 여전히 V2 Preview / CEC의 역사적 시작점입니다.
+
+Gen-1은 인가 게이트, 결정적 실행 엔진, 해시 체인 증거 저널을 확립했습니다. V2 Preview는 빠져 있던 계층을 추가합니다: **기록이 스스로를 설명하게 하기** — 무엇을 시도했는지, 도구 호출 전에 무엇을 검증했는지, 이전 증거에 따라 위험을 어떻게 재평가했는지, 그리고 새 턴의 발견이 이전 턴의 결론과 모순되는지.
+
+네 개의 모듈, 모두 코드로 강제됩니다:
+
+| Module | Position | Default | Key boundary |
+|---|---|---|---|
+| **V2P Action Trace** | 동일한 저널 체인에 결합되는 불변·시도별·비식별화된 이벤트(`action_started` / `action_finished`) | 실행 엔진이 시도마다 발행 | 비식별화된 인자만. 새 이벤트 이름 없음. 저널을 다시 쓰거나 finding ID를 발행하지 않음 |
+| **V2V Pre-tool-call Verification** | 실행 전 단일 도구 호출에 대한 순수하고 fail-closed인 검증 | 모든 호출에서 항상 켜짐 | 표준 라이브러리만. 저널 쓰기 없음, 시계 없음, 어댑터 import 없음 |
+| **V2R Risk-adaptive Authorization** | 대상 민감도와 이전 증거에 따라 호출 위험을 선택적으로 재평가 | `scope["risk_adaptive"]`이 있으면 **켜짐**, 없으면 기존 동작 | 유효 위험은 상승만, 상한 R4. R3+는 `risk_acknowledgement` 재사용. 거부는 `reason_code=risk_ceiling`을 포함 |
+| **CEC Cross-turn Evidence Consistency** | 완료된 하나의 턴과 전용 추가 ledger에 대한 독립·읽기 전용 CLI 감사기 | 명시적으로 실행. 실행 체인에 연결되지 않음 | 외부 앵커 없음. 검출은 체인 내 자기 정합성 및 중복 턴 검출 |
+
+**CEC — 가장 짧은 사용법:**
+
+```bash
+python -m vuln_hunter.evidence_consistency \
+  --current-evidence-dir <dir-with-journal.jsonl> \
+  --ledger <ledger.jsonl> [--report <report.json>]
+# exit 0 = consistent / review_required · 1 = conflict · 2 = invalid
+```
+
+CEC는 **독립 감사기**입니다. 인가나 게이팅 효과가 없고, 세션을 추가하지 않으며, `correlation`을 `NONE`으로, `granularity`를 `SINGLE_EXECUTION`으로 유지하고, **외부 신뢰 앵커를 제공하지 않습니다** — Evidence Journal은 여전히 권위 있는 원시 증거 로그이며 CEC ledger는 이를 대체할 수 없습니다.
+
+검증 요약: CEC 인수 실행과 기존 회귀 스위트가 통과했습니다. 정확한 개수, 종료 코드, 범위 메모는 [docs/V2-PREVIEW.md](../../docs/V2-PREVIEW.md)에 기록되어 있습니다. 이 README는 테스트 개수를 능력 주장으로 간주하지 않습니다.
+
+참고: [CONTRIBUTING.md](../../CONTRIBUTING.md) · [SECURITY.md](../../SECURITY.md) · [docs/V2-PREVIEW.md](../../docs/V2-PREVIEW.md).
+
+## 10. 기여와 참여
 
 Star는 다른 사람들이 프로젝트를 발견하는 데 도움이 됩니다. 자신의 실험 환경에서 사용해 보고, 관찰한 내용을 알려주고, Pull Request를 보내는 것 모두 환영합니다. 자세한 내용은 [CONTRIBUTING.md](../../CONTRIBUTING.md)를 참조하세요.
 
@@ -159,7 +189,7 @@ Star는 다른 사람들이 프로젝트를 발견하는 데 도움이 됩니다
 
 버그·플랫폼 결과·제안에는 **Issues**, 코드 및 문서 변경에는 **Pull Requests**를 사용하세요. 실제 대상 데이터, 자격 증명, 사적 인가 기록, 인가 없는 스캔 출력을 issue나 PR에 첨부하지 마세요.
 
-## 10. 라이선스와 링크
+## 11. 라이선스와 링크
 
 - **라이선스**: MIT — [LICENSE](../../LICENSE) 참조.
 - **보안 정책**: [SECURITY.md](../../SECURITY.md).

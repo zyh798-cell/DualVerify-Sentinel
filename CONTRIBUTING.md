@@ -38,10 +38,17 @@ vuln_hunter/          Core package (import name: vuln_hunter; CLI: dvs)
   findings.py         Unified Finding Schema (severity + record validation)
   journal.py          Append-only SHA-256 hash-chain evidence journal
   report.py           Run report with honest limitations
+  action_trace.py            Action Trace: immutable, redacted per-attempt execution events joined to the journal chain
+  evidence_consistency.py  CEC cross-turn evidence consistency: standalone, read-only auditor over one finished turn plus an append-only ledger
+  evidence_link.py           S2-b evidence-link primitives: 8-key finding-index schema (preparation slice)
+  gate.py                    Gate access layer: loads the run gate, checks the window, exposes availability
+  p9.py                      P9-V rule layer: dynamic focused re-validation from real nuclei evidence
+  pre_tool_verify.py         V2V pre-tool-call verification: pure, fail-closed validation of one tool call before execution
+  risk_adaptive.py           V2R risk-adaptive authorization: deterministic, fail-closed re-assessment of a call's risk
 tests/                Plain-script test suites (no test framework required)
-scripts/              example-scope.json (fictional example scope)
+scripts/              example-scope.json (fictional example scope), check_scope.py
 docs/i18n/            README translations (zh-CN, ja, ko, es, fr)
-assets/               logo.svg / banner.svg / banner.gif
+assets/               logo.svg / banner.svg / banner.gif / report-template.md / scope-memo.md
 ```
 
 ## Running the tests
@@ -64,7 +71,7 @@ Some suites print a `PASS=n FAIL=n SKIP=n` summary; a `SKIP` is a designed skip
 | The Windows script host refuses `Activate.ps1` | The session execution policy blocks scripts: relax it for the current session only, or use the CMD activation `.venv\Scripts\activate.bat`. |
 | `dvs` is not found after install | The venv is not activated in the current shell, or `pip install .` was skipped. Re-activate the venv and reinstall. |
 | `gate-check` returns non-zero | The scope file is missing, corrupt, expired, or out of policy. Run `dvs gate-check <file>` alone for the reason. |
-| `nuclei`/`bandit` steps show SKIPPED | Optional external tools are not on PATH. The run completes without them; this is by design. |
+| An optional tool step is SKIPPED, FAILED, or absent | External-tool planning and absence behaviour differ by adapter:<br>**Bandit:** planned whenever a source directory is supplied; it has no preflight binary-availability override, so an unavailable binary makes execution fail rather than being reported as a preflight skip.<br>**Gitleaks:** planned only when a source directory is supplied and its binary is available; if the binary is unavailable, no step is planned.<br>**Semgrep:** planned only when a source directory is supplied, its binary is available, and a local rules source is configured; if any condition is unmet, no step is planned.<br>**Nuclei:** planned only for `vuln_validation` (R2), `attack_simulation` (R3), and `high_risk` (R4) modes; if its binary is unavailable, the planned step is skipped by preflight.<br>A step that is not planned does not produce a preflight skip record. |
 
 ## Using Issues and Pull Requests
 

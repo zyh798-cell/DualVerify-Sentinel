@@ -26,7 +26,7 @@ Ejecución determinista. Límites de autorización explícitos. Evidencia de seg
 
 [English](../../README.md) · [中文](README.zh-CN.md) · [日本語](README.ja.md) · [한국어](README.ko.md) · **Español** · [Français](README.fr.md)
 
-[Descripción general](#1-qué-es-dualverify-sentinel) · [Capacidades](#2-lo-que-hace-hoy) · [Inicio rápido](#4-instalación-e-inicio-rápido) · [Seguridad](#5-autorización-y-seguridad) · [Pruebas de plataforma](#7-compatibilidad-de-plataformas-y-pruebas-de-la-comunidad) · [Contribuir](#9-contribuir-y-participar) · [Security](../../SECURITY.md)
+[Descripción general](#1-qué-es-dualverify-sentinel) · [Capacidades](#2-lo-que-hace-hoy) · [Inicio rápido](#4-instalación-e-inicio-rápido) · [Seguridad](#5-autorización-y-seguridad) · [Pruebas de plataforma](#7-compatibilidad-de-plataformas-y-pruebas-de-la-comunidad) · [V2 Preview](#9-v2-preview) · [Contribuir](#10-contribuir-y-participar) · [Security](../../SECURITY.md)
 
 > ⭐ **Si este proyecto te resulta útil, dale una estrella. Las pruebas de la comunidad y las contribuciones son bienvenidas.**
 
@@ -191,7 +191,37 @@ empaquetado debe juzgarse construyendo esta versión; artefactos de compilación
 antiguos no son evidencia para la versión actual. Es una base de ingeniería, no un
 producto de evaluación listo para producción.
 
-## 9. Contribuir y participar
+## 9. V2 Preview
+
+**Instantánea de documentación:** `main` @ `adf5221428e4330b87d373b12a91bee105ab2002` (revisado el 2026-12-20). Es una instantánea en un momento dado, no una afirmación de que `main` siga en este commit. `54bcc98` sigue siendo el punto de inicio histórico de V2 Preview / CEC.
+
+Gen-1 estableció la puerta de autorización, el ejecutor determinista y el diario de evidencia con cadena de hash. V2 Preview añade la capa que faltaba: **hacer que el registro se explique a sí mismo** — qué se intentó, qué se verificó antes de una llamada a una herramienta, cómo se reevaluó el riesgo frente a evidencia previa y si los hallazgos de un nuevo turno contradicen lo concluido en turnos anteriores.
+
+Cuatro módulos, todos aplicados en código:
+
+| Module | Position | Default | Key boundary |
+|---|---|---|---|
+| **V2P Action Trace** | Eventos inmutables, por intento y redactados (`action_started` / `action_finished`) que se unen a la misma cadena del diario | Emitidos por intento por el ejecutor | Solo argumentos redactados; sin nuevos nombres de evento; nunca reescribe el diario ni acuña IDs de hallazgo |
+| **V2V Pre-tool-call Verification** | Validación pura y fail-closed de una llamada a una herramienta antes de ejecutarla | Siempre activa para cada llamada | Solo biblioteca estándar; sin escritura en el diario, sin reloj, sin importación de adaptadores |
+| **V2R Risk-adaptive Authorization** | Reevaluación opcional del riesgo de una llamada según la sensibilidad del objetivo y la evidencia previa | **Desactivado** a menos que exista `scope["risk_adaptive"]`; en caso contrario, comportamiento heredado | El riesgo efectivo solo sube, con tope en R4; R3+ reutiliza `risk_acknowledgement`; el rechazo lleva `reason_code=risk_ceiling` |
+| **CEC Cross-turn Evidence Consistency** | Auditor CLI independiente y de solo lectura sobre un turno finalizado más un ledger de solo adición | Se ejecuta explícitamente; no está integrado en la cadena de ejecución | Sin ancla externa; la detección es autocoherencia en cadena más detección de turnos duplicados |
+
+**CEC — uso más corto:**
+
+```bash
+python -m vuln_hunter.evidence_consistency \
+  --current-evidence-dir <dir-with-journal.jsonl> \
+  --ledger <ledger.jsonl> [--report <report.json>]
+# exit 0 = consistent / review_required · 1 = conflict · 2 = invalid
+```
+
+CEC es un **auditor independiente**: no tiene efecto de autorización ni de control, no añade sesiones, mantiene `correlation` en `NONE`, mantiene `granularity` en `SINGLE_EXECUTION` y **no proporciona ninguna ancla externa de confianza** — el Evidence Journal sigue siendo el registro autoritativo de evidencia en bruto, y el ledger de CEC no puede reemplazarlo.
+
+Resumen de verificación: la ejecución de aceptación de CEC y las suites de regresión existentes superaron; los recuentos exactos, códigos de salida y notas de alcance se registran en [docs/V2-PREVIEW.md](../../docs/V2-PREVIEW.md). Este README no trata los recuentos de pruebas como una declaración de capacidad.
+
+Ver también: [CONTRIBUTING.md](../../CONTRIBUTING.md) · [SECURITY.md](../../SECURITY.md) · [docs/V2-PREVIEW.md](../../docs/V2-PREVIEW.md).
+
+## 10. Contribuir y participar
 
 Una estrella ayuda a que otras personas encuentren el proyecto. Probar DVS en tus
 propios objetivos de laboratorio, contar lo que observas y abrir un pull request
@@ -215,7 +245,7 @@ Requests** para cambios de código y documentación. No adjuntes datos de objeti
 reales, credenciales, registros de autorización privados ni salidas de escaneos
 no autorizados a ningún issue o PR.
 
-## 10. Licencia y enlaces
+## 11. Licencia y enlaces
 
 - **Licencia**: MIT — véase [LICENSE](../../LICENSE).
 - **Política de seguridad**: [SECURITY.md](../../SECURITY.md).
