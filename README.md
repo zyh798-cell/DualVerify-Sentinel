@@ -222,7 +222,9 @@ passed; exact counts, exit codes and scope notes are recorded in
 as a capability claim.
 
 See also: [CONTRIBUTING.md](CONTRIBUTING.md) · [SECURITY.md](SECURITY.md) ·
-[docs/V2-PREVIEW.md](docs/V2-PREVIEW.md).
+[docs/V2-PREVIEW.md](docs/V2-PREVIEW.md) ·
+[docs/V2-PREVIEW-ARCHITECTURE.md](docs/V2-PREVIEW-ARCHITECTURE.md) ·
+[docs/V2-PREVIEW-DEMO-SCRIPT.md](docs/V2-PREVIEW-DEMO-SCRIPT.md).
 
 ## 10. Contribute and get involved
 
