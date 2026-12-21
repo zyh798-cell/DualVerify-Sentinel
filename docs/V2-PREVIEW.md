@@ -165,7 +165,7 @@ verification failure、不等于授权拒绝、不自动阻断执行、不自动
 
 安全不变量：
 
-- 本模块不修改 Journal；对 Ledger 不执行覆盖或改写，仅在符合条件时向独立 append-only Ledger 追加记录；不写 evidence 目录、不追加 journal
+- 本模块不修改 Journal；对独立 Ledger 不修改既有记录，仅在符合条件时以 append-only 语义追加新记录；不写 evidence 目录、不追加 journal
   事件、不动 journal 链、不重写 `FindingRecord` / `Verification` /
   `Conclusion` / `CorrelationRef` / `EvidenceRef`。
 - 不调用适配器、策略引擎或 runner：**无授权或门控效果**。
